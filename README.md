@@ -52,3 +52,8 @@ See [CHANGELOG.md](CHANGELOG.md) for version history and recent changes.
 2. **Install / Update:** Double-click `install.bat` (or run `python install.py install`).
 3. **Launch** *The Long Drive* from Steam as normal, then press **`F10`** *(or `Insert`)* in-game.
 4. **Uninstall (100% vanilla):** Double-click `uninstall.bat` (or run `python install.py uninstall`).
+
+## Support Me
+If you enjoy this mod and want to support development, feel free to buy me a coffee:
+
+- **Ko-fi:** https://ko-fi.com/novainsanity
