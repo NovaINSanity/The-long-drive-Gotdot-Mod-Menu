@@ -1,4 +1,4 @@
-# TLD Mod Menu v0.6.0 (Godot 4.8 Update)
+# TLD Mod Menu v0.9.7 (Godot 4.8 Update)
 
 In-game mod menu for the Godot 4.8 rewrite of **The Long Drive**.
 Uses Godot's built-in `user://override.cfg` (`%APPDATA%\TLD\override.cfg`) autoload override, so **zero original Steam game files are modified**.

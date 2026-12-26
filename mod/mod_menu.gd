@@ -16,16 +16,19 @@ extends CanvasLayer
 ##
 ## Loaded via %APPDATA%\TLD\override.cfg autoload — zero original game files modified.
 
-const VERSION := "0.6.0"
+const VERSION := "0.9.7"
 const CONFIG_PATH := "user://mods/mod_menu_config.cfg"
+const WORLD_BIOMES_PATH := "user://mods/world_biomes.cfg"
+const GARAGE_PATH := "user://mods/garage_builds.cfg"
 const DEFAULT_ACCENT := Color("#FF942E")
 const CELL := Vector2(112, 128)
-const PANEL_SIZE := Vector2(1160, 740)
-const PREVIEW_SIZE := Vector2(345, 250)
+const PANEL_SIZE := Vector2(1040, 650)
+const PREVIEW_SIZE := Vector2(315, 220)
 const FILL_BUDGET_US := 4000
 const SHIFT_MOUSE_TOKEN := "tldmm_shift_gate"
 const HUD_EDIT_TOKEN := "tldmm_hud_editor"
 const NOS_DIAL_TOKEN := "tldmm_nos_dial"
+const LIGHT_MODAL_TOKEN := "tldmm_light_ctrl"
 const SILENT_ACTION := &"_tldmm_silent"
 
 const ATTACHABLE_SCRIPT := "res://addons/tld_items/tld_attachable.gd"
@@ -102,6 +105,7 @@ const BIOME_MODES := [
 	["desert", "Desert Only"],
 	["dried_forest", "Dried Forest Only"],
 	["flatlands", "Flatlands Only"],
+	["vanilla", "Vanilla Game Default (Original Desert)"],
 ]
 
 const SCATTER_PATHS := {
@@ -786,6 +790,15 @@ var _start_loot_slider: HSlider
 var _start_loot_lbl: Label
 var _menu_start_hooked := false
 
+# --- per-save biome & full mod state persistence
+var _save_biome_map: Dictionary = {}
+var _seed_biome_map: Dictionary = {}
+var _pending_load_biome := ""
+var _pending_load_seed := 0
+var _pending_load_state: Dictionary = {}
+var _active_save_biome := ""
+var _saves_hooked := false
+
 # --- battery runtime tracking
 var _loose_bat_cache: Dictionary = {} # instance_id -> [Vector3 world_pos, float charge, int msec]
 var _bat_toast_cd := 0.0
@@ -831,12 +844,107 @@ var _mod_amt_syncing := false
 var _mod_spawn_btn: Button
 var _mod_diag_panel_sync := false
 
+# --- modded lights & control GUI
+const DIGITAL_DASH_DRAIN := 0.0007
+const MOD_LIGHT_DRAIN := 0.0010
+const MOD_LIGHT_DEFS := {
+	"spot_light": ["Spotlight (Stand)", 5.5, Color("#F5FAFF"), "Attachable high-beam spotlight on a tripod/pedestal stand. Press E for color/brightness/power, F to pick up, G to attach."],
+	"bar_light": ["Fluorescent Bar Light", 3.6, Color("#F2FAFF"), "Long fluorescent tube bar light. Ideal for roofs, bumpers, cabins, or garages. Press E for color/brightness/power."],
+	"circle_light": ["Small Circle Light", 4.2, Color("#FFF4E0"), "Compact round auxiliary light (~half headlight size). Press E for color/brightness/power, G to attach anywhere."],
+	"light_bulb": ["Light Bulb", 2.4, Color("#FFE8B0"), "Aesthetic E27 glowing light bulb for cabins, hoods, trunks, or custom builds. Press E for color/brightness/power."],
+}
+const LIGHT_SWATCHES := [
+	Color("#FFF4D6"), Color("#F5FAFF"), Color("#FFAA33"), Color("#FF3333"),
+	Color("#55CCFF"), Color("#00FFD5"), Color("#C060FF"), Color("#66FF66"),
+]
+var _light_icon_cache: Dictionary = {}
+var _light_modal: Control
+var _light_target_id := 0
+var _light_modal_title: Label
+var _light_modal_status: Label
+var _light_power_btn: Button
+var _light_swatch_rect: ColorRect
+var _light_hex_edit: LineEdit
+var _light_rgb_sliders: Array[HSlider] = []
+var _light_rgb_vals: Array[Label] = []
+var _light_bright_slider: HSlider
+var _light_bright_lbl: Label
+var _light_ui_syncing := false
+var _copied_light_values: Dictionary = {"color": Color("#FFF4D6"), "brightness": 1.0}
+
+# --- vehicle garage & 7-part color customizer
+const GARAGE_CATS := [
+	["body", "Body"],
+	["panels", "Panels"],
+	["interior", "Interior"],
+	["wheels", "Wheels"],
+	["lights", "Lights"],
+	["windows", "Windows"],
+	["frame", "Frame"],
+]
+const GARAGE_SWATCHES := [
+	Color("#D92323"), Color("#181A1E"), Color("#F2F4F8"), Color("#F5C428"),
+	Color("#1D5FD6"), Color("#1CE6FF"), Color("#29A847"), Color("#FF7324"),
+	Color("#8A3FFC"), Color("#9BA3AE"),
+]
+var _garage_catalog: Array[Dictionary] = []
+var _garage_filtered: Array[Dictionary] = []
+var _garage_builds: Array[Dictionary] = []
+var _garage_sel_entry: Dictionary = {}
+var _garage_sel_slot_id := ""
+var _garage_colors: Dictionary = {}
+var _garage_active_cat := "body"
+var _garage_preview_attached: Array = []
+var _garage_saved_tuning: Dictionary = {}
+var _garage_saved_nos_dial := 0.60
+var _garage_linked_veh_id := 0
+var _garage_copied_color := Color("#D92323")
+var _garage_ui_syncing := false
+var _garage_clean_car := false
+
+var _garage_search: LineEdit
+var _garage_veh_list: ItemList
+var _garage_slots_vbox: VBoxContainer
+var _garage_save_name: LineEdit
+var _garage_vp: SubViewport
+var _garage_cam: Camera3D
+var _garage_pivot: Node3D
+var _garage_holder: Node3D
+var _garage_zoom := 1.0
+var _garage_base_dist := 5.5
+var _garage_base_h := 1.4
+var _garage_dragging := false
+var _garage_spin := true
+var _garage_model_lbl: Label
+var _garage_status_lbl: Label
+var _garage_cat_btns: Dictionary = {}
+var _garage_swatch_rect: ColorRect
+var _garage_hex_edit: LineEdit
+var _garage_rgb_sliders: Array[HSlider] = []
+var _garage_rgb_vals: Array[Label] = []
+var _garage_alpha_slider: HSlider
+var _garage_alpha_lbl: Label
+var _garage_mat_cache: Dictionary = {}
+
+# --- modded attachable safes & interior physlock
+const MOD_SAFE_DEFS := {
+	"safe_small": ["Small Safe", Vector3(0.36, 0.28, 0.30), 0.022, 9.0, Color("#3B424E"), "Compact armored safe box. Open door with E (or hold-drag), G to attach to a car, interior physlock secures items inside!"],
+	"safe_medium": ["Medium Safe", Vector3(0.56, 0.56, 0.54), 0.028, 16.0, Color("#323842"), "Car-seat sized steel safe. Open door with E (or hold-drag), G to attach, interior physlock stops items flying out!"],
+	"safe_large": ["Large Safe", Vector3(1.18, 0.52, 0.78), 0.032, 28.0, Color("#2A3038"), "Car-trunk sized vault chest. Open door with E (or hold-drag), G to attach, interior physlock locks cargo inside!"],
+	"safe_huge": ["Huge Safe", Vector3(1.56, 0.58, 1.12), 0.036, 42.0, Color("#232830"), "Car-hood sized armored locker. Open door with E (or hold-drag), G to attach, interior physlock protects cargo at any speed!"],
+}
+var _safe_icon_cache: Dictionary = {}
+var _safe_riding: Dictionary = {} # safe_id -> { item_id -> [RigidBody3D, Transform3D] }
+var _safe_resting: Dictionary = {} # safe_id -> { item_id -> float }
+var _safe_scan_t := 0.0
+
 # --- menu settings tab
 var _menu_rebind_btn: Button
 var _menu_backup_check: CheckButton
 var _del_rebind_btn2: Button
 var _scale_slider: HSlider
 var _scale_val_lbl: Label
+var _scale_syncing := false
 var _color_sliders: Array[HSlider] = []
 var _color_vals: Array[Label] = []
 var _hex_edit: LineEdit
@@ -851,6 +959,7 @@ func _ready() -> void:
 	if not InputMap.has_action(SILENT_ACTION):
 		InputMap.add_action(SILENT_ACTION)
 	_load_config()
+	_load_garage_builds()
 	_register_custom_hud_icons()
 
 	_hook_pre = PhysicsStageHook.new()
@@ -880,15 +989,18 @@ func _ready() -> void:
 	_build_hud_editor_dock()
 	_build_start_world_modal()
 	_build_nos_dial_modal()
+	_build_light_modal()
 	_apply_accent_theme()
 	_apply_ui_scale()
 	_layout_hud_widgets()
 	_refresh_header_text()
 	_root.visible = false
-	get_viewport().size_changed.connect(_layout_hud_widgets)
+	get_viewport().size_changed.connect(_on_viewport_resized)
 	get_tree().node_added.connect(_on_tree_node_added)
 	if not OS.get_cmdline_args().has("--tldmm-self-test") and not OS.get_cmdline_user_args().has("--tldmm-self-test"):
 		_apply_persisted_runtime_prefs.call_deferred()
+	_load_world_biomes_registry()
+	_hook_saves_signals.call_deferred()
 	_hook_menu_start.call_deferred()
 	print("[TLD Mod Menu] v%s loaded. Toggle hotkey: %s." % [VERSION, _menu_hotkey_summary()])
 	if OS.get_cmdline_args().has("--tldmm-self-test") or OS.get_cmdline_user_args().has("--tldmm-self-test"):
@@ -982,6 +1094,39 @@ func _run_self_test() -> void:
 	_manual_shift = was_ms
 	_no_auto_start = was_na
 	_fix_battery = was_bat
+	# Verify ignition stays ON when exiting a vehicle unless player explicitly toggles ignition OFF
+	var ign_car := RigidBody3D.new()
+	ign_car.add_to_group(&"vehicle")
+	var ic_scr := GDScript.new()
+	ic_scr.source_code = "extends RigidBody3D\nvar ignition := false\nvar engine_on := false\nvar starter := false\nvar has_drv := true\nfunc driver(): return self if has_drv else null\n"
+	ic_scr.reload()
+	ign_car.set_script(ic_scr)
+	var ibat := Node3D.new()
+	ibat.name = "Battery"
+	var ib_scr := GDScript.new()
+	ib_scr.source_code = "extends Node3D\nvar mounted := true\n"
+	ib_scr.reload()
+	ibat.set_script(ib_scr)
+	ign_car.add_child(ibat)
+	get_tree().root.add_child(ign_car)
+	_set_vehicle_battery_charge(ign_car, 0.80)
+	ign_car.set("ignition", true)
+	_sync_vehicle_ignition_locks(null, true)
+	assert(bool(ign_car.get_meta(&"tldmm_keep_ign", false)))
+	# Simulate player exiting vehicle + vanilla resetting ignition = false
+	ign_car.set("has_drv", false)
+	ign_car.set("ignition", false)
+	_sync_vehicle_ignition_locks(null, true)
+	assert(bool(ign_car.get("ignition")))
+	# Simulate player re-entering and explicitly turning ignition OFF
+	ign_car.set("has_drv", true)
+	ign_car.set("ignition", false)
+	_sync_vehicle_ignition_locks(null, true)
+	assert(not bool(ign_car.get_meta(&"tldmm_keep_ign", true)))
+	ign_car.set("has_drv", false)
+	_sync_vehicle_ignition_locks(null, true)
+	assert(not bool(ign_car.get("ignition")))
+	ign_car.free()
 	await get_tree().process_frame
 	_target = null
 
@@ -1090,20 +1235,54 @@ func _run_self_test() -> void:
 	_modded_items_enabled = was_mod_en
 	_refresh_modded_items_tab()
 
-	# Test Digital Dashboard modded item creation, pocket icon, screen pickup collider & vehicle attachment
+	# Test Digital Dashboard modded item creation, pocket icon, screen pickup collider & ignition/battery power gating
 	var dd := _create_digital_dash_node()
 	assert(dd != null and dd.get_node_or_null(^"Attachable") != null)
 	assert(icons_scr.call("for_thing", dd) is Texture2D)
 	var d_area := dd.get_node_or_null(^"DashPowerArea") as Area3D
 	assert(d_area != null and d_area.position.x > 0.10)
+	get_tree().root.add_child(dd)
+	# Standalone (unattached): must remain OFF
+	_refresh_digital_dash(dd)
+	assert(not bool(dd.get_meta(&"tldmm_dash_active", true)))
+
 	var d_car := RigidBody3D.new()
 	d_car.add_to_group(&"vehicle")
+	var dcar_scr := GDScript.new()
+	dcar_scr.source_code = "extends RigidBody3D\nvar ignition := false\n"
+	dcar_scr.reload()
+	d_car.set_script(dcar_scr)
+	var dbat := Node3D.new()
+	dbat.name = "Battery"
+	var dbat_scr := GDScript.new()
+	dbat_scr.source_code = "extends Node3D\nvar mounted := false\n"
+	dbat_scr.reload()
+	dbat.set_script(dbat_scr)
+	d_car.add_child(dbat)
 	get_tree().root.add_child(d_car)
-	get_tree().root.add_child(dd)
+	_set_vehicle_battery_charge(d_car, 0.80)
 	dd.set_meta(&"attached_to", d_car)
 	(dd.get_node(^"Attachable")).set("attached", true)
 	assert(_attached_vehicle_of_prop(dd) == d_car)
+	# Missing battery & ignition OFF -> must be OFF and draw 0 battery
+	_refresh_digital_dash(dd)
+	assert(not bool(dd.get_meta(&"tldmm_dash_active", true)))
+	assert(is_equal_approx(_attached_electrics_drain(d_car), 0.0))
+	# Mounted battery, but ignition OFF -> must remain OFF
+	dbat.set("mounted", true)
+	_refresh_digital_dash(dd)
+	assert(not bool(dd.get_meta(&"tldmm_dash_active", true)))
+	assert(is_equal_approx(_attached_electrics_drain(d_car), 0.0))
+	# Mounted battery AND ignition ON -> turns ON with reduced DIGITAL_DASH_DRAIN
+	d_car.set("ignition", true)
 	_tick_digital_dashboards()
+	assert(bool(dd.get_meta(&"tldmm_dash_active", false)))
+	assert(is_equal_approx(_attached_electrics_drain(d_car), DIGITAL_DASH_DRAIN))
+	# Turn ignition OFF -> cuts display & drain immediately without clearing want_on; turning back ON wakes it up
+	d_car.set("ignition", false)
+	_tick_digital_dashboards()
+	assert(not bool(dd.get_meta(&"tldmm_dash_active", true)))
+	assert(is_equal_approx(_attached_electrics_drain(d_car), 0.0))
 	dd.free()
 	d_car.free()
 
@@ -1130,6 +1309,70 @@ func _run_self_test() -> void:
 	assert(not drift_prop.has_meta(&"tldmm_saved_interp"))
 	drift_prop.free()
 	drift_car.free()
+
+	# Test all 4 Modded Lights: icons, Control GUI (color/copy/paste/brightness), battery + ignition rules
+	var light_car := RigidBody3D.new()
+	light_car.add_to_group(&"vehicle")
+	var lcar_scr := GDScript.new()
+	lcar_scr.source_code = "extends RigidBody3D\nvar ignition := true\n"
+	lcar_scr.reload()
+	light_car.set_script(lcar_scr)
+	var lbat := Node3D.new()
+	lbat.name = "Battery"
+	var lbat_scr := GDScript.new()
+	lbat_scr.source_code = "extends Node3D\nvar mounted := true\n"
+	lbat_scr.reload()
+	lbat.set_script(lbat_scr)
+	light_car.add_child(lbat)
+	get_tree().root.add_child(light_car)
+	_set_vehicle_battery_charge(light_car, 0.80)
+
+	for lk: String in ["spot_light", "bar_light", "circle_light", "light_bulb"]:
+		var ln := _create_mod_light_node(lk)
+		assert(ln != null and ln.get_node_or_null(^"Attachable") != null and ln.get_node_or_null(^"Usable") != null)
+		assert(icons_scr.call("for_thing", ln) is Texture2D)
+		get_tree().root.add_child(ln)
+		# Standalone (unattached): cannot power on and drains 0 from vehicle
+		_set_mod_light_power(ln, true)
+		assert(not bool(ln.get_meta(&"tldmm_light_active", true)))
+		assert(is_equal_approx(_attached_electrics_drain(light_car), 0.0))
+		# Open GUI, test color + brightness + copy/paste
+		_open_light_modal(ln)
+		assert(is_instance_valid(_light_modal) and _light_modal.visible)
+		_apply_light_modal_color(Color("#33EE88"))
+		_apply_light_modal_brightness(2.5)
+		_copy_light_modal_values()
+		_apply_light_modal_color(Color("#112233"))
+		_apply_light_modal_brightness(0.4)
+		_paste_light_modal_values()
+		assert((ln.get_meta(&"tldmm_light_color") as Color).is_equal_approx(Color("#33EE88")))
+		assert(is_equal_approx(float(ln.get_meta(&"tldmm_light_brightness")), 2.5))
+		_close_light_modal()
+		# Attached to car: OFF = 0 drain; ignition OFF = inactive & 0 drain; ignition ON = MOD_LIGHT_DRAIN regardless of brightness
+		ln.set_meta(&"attached_to", light_car)
+		(ln.get_node(^"Attachable")).set("attached", true)
+		_set_mod_light_power(ln, false)
+		assert(is_equal_approx(_attached_electrics_drain(light_car), 0.0))
+		_set_mod_light_brightness(ln, 0.30)
+		_set_mod_light_power(ln, true)
+		assert(bool(ln.get_meta(&"tldmm_light_active", false)))
+		assert(is_equal_approx(_attached_electrics_drain(light_car), MOD_LIGHT_DRAIN))
+		light_car.set("ignition", false)
+		_refresh_mod_light(ln)
+		assert(not bool(ln.get_meta(&"tldmm_light_active", true)))
+		assert(is_equal_approx(_attached_electrics_drain(light_car), 0.0))
+		light_car.set("ignition", true)
+		_set_mod_light_brightness(ln, 3.00)
+		_refresh_mod_light(ln)
+		assert(bool(ln.get_meta(&"tldmm_light_active", false)))
+		assert(is_equal_approx(_attached_electrics_drain(light_car), MOD_LIGHT_DRAIN))
+		# Unmounting battery cuts light power cleanly
+		lbat.set("mounted", false)
+		assert(_cutoff_attached_electrics(light_car))
+		assert(not bool(ln.get_meta(&"tldmm_light_active", true)))
+		lbat.set("mounted", true)
+		ln.free()
+	light_car.free()
 
 	# Verify config persistence schema for [tools] and [world] without modifying user config
 	var test_cfg := ConfigFile.new()
@@ -1181,6 +1424,7 @@ func _run_self_test() -> void:
 	assert(ResourceLoader.exists("res://addons/tld_items/tld_seed.gd"))
 	var old_bm := _world_biome_mode
 	var old_bmult := _building_mult
+	var old_active_bm := _active_save_biome
 	_world_biome_mode = "snow"
 	_building_mult = 5.0
 	var mw_script := GDScript.new()
@@ -1198,6 +1442,126 @@ func _run_self_test() -> void:
 	get_tree().root.add_child(mock_world)
 	var mgen: Variant = mock_terrain.get("generator")
 	assert(mgen is Resource and str((mgen as Resource).get_meta(&"tldmm_applied_mode", "")) == "snow")
+	mock_world.free()
+	# Verify per-save biome isolation: Save A ("snow") restores Snow even when global mode changed to "grass",
+	# while Save Vanilla ("vanilla") preserves native terrain.generator untouched!
+	_world_biome_mode = "grass"
+	_saves_loading_override = true
+	_on_saves_opening({"tld_seed": 4242, "tldmm": {"biome_mode": "snow"}})
+	var load_world_a := Node.new()
+	load_world_a.set_script(mw_script)
+	var load_terrain_a := Node.new()
+	load_terrain_a.name = "Terrain"
+	load_terrain_a.set_script(mt_script)
+	load_world_a.add_child(load_terrain_a)
+	get_tree().root.add_child(load_world_a)
+	var agen: Variant = load_terrain_a.get("generator")
+	assert(agen is Resource and str((agen as Resource).get_meta(&"tldmm_applied_mode", "")) == "snow")
+	assert(_world_biome_mode == "grass") # global new-world setting must stay untouched!
+	load_world_a.free()
+
+	_world_biome_mode = "snow"
+	_on_saves_opening({"tld_seed": 9999, "tldmm": {"biome_mode": "vanilla"}})
+	var load_world := Node.new()
+	load_world.set_script(mw_script)
+	var load_terrain := Node.new()
+	load_terrain.name = "Terrain"
+	load_terrain.set_script(mt_script)
+	var sentinel_gen := Resource.new()
+	load_terrain.set("generator", sentinel_gen)
+	load_world.add_child(load_terrain)
+	get_tree().root.add_child(load_world)
+	assert(load_terrain.get("generator") == sentinel_gen)
+	load_world.free()
+	_saves_loading_override = false
+	_pending_load_biome = ""
+	_pending_load_state.clear()
+
+	# Test save/load persistence for Battery charges, Modded Items (NOS, Dash, Lights, Safes) & Safe Cargo
+	var sv_root := Node3D.new()
+	sv_root.name = "MockSaveScene"
+	get_tree().root.add_child(sv_root)
+	var sv_car := RigidBody3D.new()
+	sv_car.name = "SaveCar"
+	sv_car.add_to_group(&"vehicle")
+	var sv_cscr := GDScript.new()
+	sv_cscr.source_code = "extends RigidBody3D\nvar ignition := true\n"
+	sv_cscr.reload()
+	sv_car.set_script(sv_cscr)
+	var sv_bat := Node3D.new()
+	sv_bat.name = "Battery"
+	var sv_bscr := GDScript.new()
+	sv_bscr.source_code = "extends Node3D\nvar mounted := true\n"
+	sv_bscr.reload()
+	sv_bat.set_script(sv_bscr)
+	sv_car.add_child(sv_bat)
+	sv_root.add_child(sv_car)
+	_set_vehicle_battery_charge(sv_car, 0.87)
+
+	var sv_loose := RigidBody3D.new()
+	sv_loose.name = "LooseBat"
+	sv_loose.add_to_group(&"vehicle_part")
+	var sv_lscr := GDScript.new()
+	sv_lscr.source_code = "extends RigidBody3D\nvar part_type := \"car01_battery\"\n"
+	sv_lscr.reload()
+	sv_loose.set_script(sv_lscr)
+	sv_root.add_child(sv_loose)
+	_set_battery_charge_value(sv_loose, 0.62)
+
+	var sv_nos := _create_nos_bottle_node(6.5, 0.90)
+	sv_nos.name = "TestNosSave"
+	sv_root.add_child(sv_nos)
+	sv_nos.get_node(^"Attachable").call("_attach", str(sv_root.get_path_to(sv_car)), Vector3(0.2, 0.3, 0.0), Basis.IDENTITY)
+
+	var sv_lgt := _create_mod_light_node("circle_light")
+	sv_lgt.name = "TestLightSave"
+	sv_root.add_child(sv_lgt)
+	sv_lgt.get_node(^"Attachable").call("_attach", str(sv_root.get_path_to(sv_car)), Vector3(-0.3, 0.4, 0.0), Basis.IDENTITY)
+	_set_mod_light_color(sv_lgt, Color("#22DDFF"))
+	_set_mod_light_brightness(sv_lgt, 2.1)
+	_set_mod_light_power(sv_lgt, true)
+
+	var sv_sf := _create_mod_safe_node("safe_medium")
+	sv_sf.name = "TestSafeSave"
+	sv_root.add_child(sv_sf)
+	sv_sf.get_node(^"SafeLid").set("_target", 1.0)
+	var sv_cargo := RigidBody3D.new()
+	sv_cargo.name = "SafeCargoItem"
+	sv_root.add_child(sv_cargo)
+	_safe_park_item(sv_sf, sv_cargo, null)
+
+	var saved_bundle := _collect_save_state(sv_root)
+	# Simulate save reload: free all modded items & reset batteries to 30%
+	sv_nos.free()
+	sv_lgt.free()
+	sv_sf.free()
+	_set_vehicle_battery_charge(sv_car, 0.30)
+	_set_battery_charge_value(sv_loose, 0.30)
+	sv_cargo.remove_meta(&"tldmm_in_safe")
+	sv_cargo.freeze = false
+	_safe_riding.clear()
+
+	_restore_save_state(saved_bundle, sv_root)
+	assert(is_equal_approx(_get_battery_charge(sv_bat), 0.87))
+	assert(is_equal_approx(_get_battery_charge(sv_loose), 0.62))
+	var r_nos := sv_root.get_node_or_null(^"TestNosSave")
+	assert(r_nos != null and is_equal_approx(_nos_bottle_nitrogen(r_nos), 6.5) and is_equal_approx(_get_nos_bottle_dial(r_nos), 0.90))
+	assert(bool(r_nos.get_node(^"Attachable").get("attached")))
+	var r_lgt := sv_root.get_node_or_null(^"TestLightSave")
+	assert(r_lgt != null and bool(r_lgt.get_meta(&"tldmm_light_want_on", false)))
+	assert((r_lgt.get_meta(&"tldmm_light_color") as Color).is_equal_approx(Color("#22DDFF")))
+	assert(is_equal_approx(float(r_lgt.get_meta(&"tldmm_light_brightness", 0.0)), 2.1))
+	var r_sf := sv_root.get_node_or_null(^"TestSafeSave")
+	assert(r_sf != null and is_equal_approx(float(r_sf.get_node(^"SafeLid").get("_target")), 1.0))
+	assert(sv_cargo.has_meta(&"tldmm_in_safe") and sv_cargo.freeze)
+	sv_root.free()
+	mock_world = Node.new()
+	mock_world.set_script(mw_script)
+	mock_terrain = Node.new()
+	mock_terrain.name = "Terrain"
+	mock_terrain.set_script(mt_script)
+	mock_world.add_child(mock_terrain)
+	get_tree().root.add_child(mock_world)
 	var mock_main_b := Node3D.new()
 	mock_main_b.name = "Buildings"
 	var mb_script := GDScript.new()
@@ -1211,13 +1575,141 @@ func _run_self_test() -> void:
 	mock_world.free()
 	_world_biome_mode = old_bm
 	_building_mult = old_bmult
+	_active_save_biome = old_active_bm
 
 	_enter_hud_editor()
 	_exit_hud_editor(false)
+
+	# Test Vehicle Garage: catalog, 7-channel coloring, attached-item capture, ConfigFile save/load & respawn
+	_garage_refresh_catalog()
+	assert(_garage_catalog.size() >= 10)
+	var g_src := "res://addons/tld_items/cars/car02_full.tscn"
+	if ResourceLoader.exists(g_src):
+		var g_car := (load(g_src) as PackedScene).instantiate() as Node3D
+		get_tree().root.add_child(g_car)
+		var g_cols := {
+			"body": Color("#D92323"),
+			"panels": Color("#1D5FD6"),
+			"interior": Color("#8A5A36"),
+			"wheels": Color("#22252A"),
+			"lights": Color("#FFDD55"),
+			"windows": Color(0.15, 0.25, 0.35, 0.55),
+			"frame": Color("#444952"),
+		}
+		_apply_garage_colors_to_vehicle(g_car, g_cols)
+		assert(g_car.has_meta(&"tldmm_garage_colors"))
+		var g_nos := _create_nos_bottle_node(7.5, 0.80)
+		var g_lgt := _create_mod_light_node("circle_light")
+		_set_mod_light_color(g_lgt, Color("#39F3FF"))
+		_set_mod_light_brightness(g_lgt, 1.8)
+		get_tree().root.add_child(g_nos)
+		get_tree().root.add_child(g_lgt)
+		g_nos.set_meta(&"attached_to", g_car)
+		(g_nos.get_node(^"Attachable")).set("attached", true)
+		(g_nos.get_node(^"Attachable")).set("_target", g_car)
+		(g_nos.get_node(^"Attachable")).set("point", Vector3(0.2, 0.4, 0.3))
+		(g_nos.get_node(^"Attachable")).set("_local_basis", Basis.IDENTITY)
+		g_lgt.set_meta(&"attached_to", g_car)
+		(g_lgt.get_node(^"Attachable")).set("attached", true)
+		(g_lgt.get_node(^"Attachable")).set("_target", g_car)
+		(g_lgt.get_node(^"Attachable")).set("point", Vector3(-0.4, 0.6, -1.8))
+		(g_lgt.get_node(^"Attachable")).set("_local_basis", Basis.IDENTITY)
+		var captured := _garage_capture_vehicle_build(g_car, "SelfTest Build", g_cols)
+		assert((captured.get("attached", []) as Array).size() == 2)
+		var g_tmp := "user://mods/_selftest_garage.tmp"
+		var g_cfg := ConfigFile.new()
+		g_cfg.set_value("slot_test", "build", captured)
+		assert(g_cfg.save(g_tmp) == OK)
+		var g_cfg2 := ConfigFile.new()
+		assert(g_cfg2.load(g_tmp) == OK)
+		var reloaded := g_cfg2.get_value("slot_test", "build", {}) as Dictionary
+		assert(str(reloaded.get("name", "")) == "SelfTest Build")
+		assert((reloaded.get("attached", []) as Array).size() == 2)
+		assert(((reloaded.get("colors", {}) as Dictionary).get("panels") as Color).is_equal_approx(Color("#1D5FD6")))
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(g_tmp))
+		_garage_colors = g_cols.duplicate(true)
+		_clean_vehicle_rust_and_dirt(g_car)
+		var cst_clean: Variant = g_car.call(&"condition_state") if g_car.has_method(&"condition_state") else {}
+		if cst_clean is Dictionary:
+			for p_k: Variant in (cst_clean as Dictionary):
+				var p_arr: Variant = (cst_clean as Dictionary)[p_k]
+				if p_arr is PackedInt32Array:
+					for lv: int in (p_arr as PackedInt32Array):
+						assert(lv == 0)
+		assert(bool(g_car.get_meta(&"tldmm_clean", false)))
+		_apply_garage_colors_to_vehicle(g_car, g_cols)
+		assert(g_car.has_meta(&"tldmm_garage_colors"))
+		_garage_preview_attached = (reloaded.get("attached", []) as Array).duplicate(true)
+		_garage_clean_car = true
+		_garage_show_preview_entry({"label": "Car02", "scene": g_src, "what": load(g_src)})
+		_garage_clean_car = false
+		g_nos.free()
+		g_lgt.free()
+		g_car.free()
+
+	# Test all 4 Modded Safes: sizes, hinged vault door (tld_lid.gd), pocket icons & interior physlock
+	var s_car := RigidBody3D.new()
+	s_car.add_to_group(&"vehicle")
+	get_tree().root.add_child(s_car)
+	s_car.global_transform = Transform3D(Basis(Vector3.UP, 0.4), Vector3(8.0, 1.0, -4.0))
+	for sk: String in ["safe_small", "safe_medium", "safe_large", "safe_huge"]:
+		var sf := _create_mod_safe_node(sk)
+		assert(sf != null and sf.get_node_or_null(^"Attachable") != null and sf.get_node_or_null(^"SafeLid") != null and sf.get_node_or_null(^"SafeDoorRot/LidUse") != null)
+		assert(icons_scr.call("for_thing", sf) is Texture2D)
+		var lid_n := sf.get_node(^"SafeLid")
+		assert(bool(lid_n.get("_door")))
+		var ax_v: Variant = lid_n.get("_axis")
+		assert(ax_v is Vector3 and (ax_v as Vector3).is_equal_approx(Vector3.UP))
+		var open_xf: Transform3D = lid_n.call("_pose_xf", 1.0) as Transform3D
+		var latch_open: Vector3 = open_xf * Vector3(0.20, 0.0, 0.0)
+		assert(latch_open.z < open_xf.origin.z) # swings horizontally outward from side hinge around Y
+		assert(is_equal_approx(latch_open.y, open_xf.origin.y))
+		if sk == "safe_medium":
+			var ext_back := _attach_surface_extent(sf, Basis.IDENTITY, Vector3.BACK)
+			assert(ext_back >= 0.265 and ext_back <= 0.28)
+			var ext_rot := _attach_surface_extent(sf, Basis(Vector3.UP, PI * 0.5), Vector3.LEFT)
+			assert(ext_rot >= 0.265 and ext_rot <= 0.28)
+		sf.free()
+	var test_sf := _create_mod_safe_node("safe_medium")
+	get_tree().root.add_child(test_sf)
+	var sf_att := test_sf.get_node(^"Attachable")
+	sf_att.set("rigid", true)
+	sf_att.set("attached", true)
+	sf_att.set("_target", s_car)
+	sf_att.set("target_path", str(get_tree().root.get_path_to(s_car)))
+	sf_att.set("point", Vector3(0.0, 0.7, 1.2))
+	sf_att.set("_local_basis", Basis.IDENTITY)
+	_sync_attached_bodies(true)
+	var cargo_item := RigidBody3D.new()
+	get_tree().root.add_child(cargo_item)
+	cargo_item.global_transform = test_sf.global_transform * Transform3D(Basis.IDENTITY, Vector3(0.05, -0.05, 0.0))
+	_safe_park_item(test_sf, cargo_item, s_car)
+	s_car.global_transform = Transform3D(Basis(Vector3.UP, 1.1), Vector3(25.0, 3.0, -18.0))
+	_sync_attached_bodies(true)
+	_sync_safe_cargo(true)
+	assert(cargo_item.freeze and cargo_item.has_meta(&"tldmm_in_safe"))
+	assert(cargo_item.global_position.is_equal_approx(test_sf.global_transform * Vector3(0.05, -0.05, 0.0)))
+	cargo_item.set_meta(&"carried_by", self)
+	_sync_safe_cargo(false)
+	assert(not cargo_item.has_meta(&"tldmm_in_safe"))
+	cargo_item.free()
+	test_sf.free()
+	s_car.free()
+
 	var old_acc := _accent
 	var old_sc := _ui_scale
 	_set_accent_color(Color("#33CCFF"), false)
-	_set_ui_scale(1.15, false)
+	_set_ui_scale(0.75, false)
+	var s_75 := _panel.scale.x
+	_set_ui_scale(1.00, false)
+	var s_100 := _panel.scale.x
+	_set_ui_scale(1.30, false)
+	var s_130 := _panel.scale.x
+	assert(s_75 < s_100 and s_100 <= s_130)
+	var vp_r := get_viewport().get_visible_rect()
+	assert(_panel.position.x >= 0.0 and _panel.position.y >= 0.0)
+	assert(_panel.position.x + _panel.size.x * _panel.scale.x <= vp_r.size.x + 2.0)
+	assert(_panel.position.y + _panel.size.y * _panel.scale.y <= vp_r.size.y + 2.0)
 	_set_accent_color(old_acc, false)
 	_set_ui_scale(old_sc, false)
 	close()
@@ -1487,6 +1979,14 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 
+	if _light_modal and _light_modal.visible:
+		if event is InputEventKey and event.pressed and not event.is_echo():
+			var lk := (event as InputEventKey).keycode
+			if lk == KEY_ESCAPE or (lk == KEY_E and not _is_typing()):
+				_close_light_modal()
+				get_viewport().set_input_as_handled()
+				return
+
 	# 2. Locked-mouse dynamic Shifter movement while holding Shift key!
 	if _shift_gate_open and event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
@@ -1516,7 +2016,7 @@ func _input(event: InputEvent) -> void:
 			return
 
 	# 4. Gameplay hotkeys (only when menus are closed and not typing)
-	if not _open and not _hud_editing and not _game_menu_open() and not _is_typing():
+	if not _open and not _hud_editing and not (_light_modal and _light_modal.visible) and not _game_menu_open() and not _is_typing():
 		# Allow F pickup even if aiming right on the small Digital Dash power button
 		if _try_pickup_digital_dash_button(event):
 			get_viewport().set_input_as_handled()
@@ -1592,8 +2092,9 @@ func open() -> void:
 	if _shift_gate_open:
 		_close_shift_gate()
 	_open = true
-	_apply_ui_scale()
 	_root.visible = true
+	_apply_ui_scale()
+	_center_panel_scaled.call_deferred()
 	var c := _core()
 	if c:
 		if c.has_method("request_free_mouse"):
@@ -1635,12 +2136,14 @@ func _process(dt: float) -> void:
 	if _force_held_attach_rot:
 		_tick_attach_held_rotation()
 	_sync_attached_bodies(true)
+	_sync_safe_cargo(true)
 	if _attach_any:
 		_tick_universal_attach()
 	if _fix_battery:
 		_tick_battery_system(dt)
 	else:
 		_tick_digital_dashboards()
+		_tick_mod_lights()
 	_tick_world_runtime(dt)
 	_watch_t -= dt
 	if _watch_t <= 0.0:
@@ -1660,10 +2163,13 @@ func _process(dt: float) -> void:
 	if _tabs.current_tab == 2:
 		_update_readout()
 	elif _tabs.current_tab == 3:
-		_update_manual_tab_live()
+		if _garage_pivot and _garage_spin and not _garage_dragging:
+			_garage_pivot.rotate_y(dt * 0.45)
 	elif _tabs.current_tab == 4:
-		_update_attach_status()
+		_update_manual_tab_live()
 	elif _tabs.current_tab == 5:
+		_update_attach_status()
+	elif _tabs.current_tab == 6:
 		_update_world_tab_status()
 
 
@@ -1682,19 +2188,14 @@ func _build_ui() -> void:
 	dim.mouse_filter = Control.MOUSE_FILTER_STOP
 	_root.add_child(dim)
 
-	var center := CenterContainer.new()
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_root.add_child(center)
-
 	_panel = PanelContainer.new()
+	_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
 	_panel.custom_minimum_size = PANEL_SIZE
-	_panel.resized.connect(func() -> void:
-		if is_instance_valid(_panel):
-			_panel.pivot_offset = _panel.size * 0.5)
+	_panel.pivot_offset = Vector2.ZERO
+	_panel.resized.connect(_center_panel_scaled)
 	_panel.add_theme_stylebox_override("panel",
 		_flat(Color(0.075, 0.08, 0.095, 0.97), _accent * Color(1, 1, 1, 0.55), 10, 1, 14))
-	center.add_child(_panel)
+	_root.add_child(_panel)
 
 	var col := VBoxContainer.new()
 	col.add_theme_constant_override("separation", 8)
@@ -1719,13 +2220,17 @@ func _build_ui() -> void:
 	top.add_child(x)
 
 	_tabs = TabBar.new()
-	_tabs.add_tab("  Spawner  ")
-	_tabs.add_tab("  Modded Items  ")
-	_tabs.add_tab("  Vehicle & Gears  ")
-	_tabs.add_tab("  Manual Shifter  ")
-	_tabs.add_tab("  Attach & Tools  ")
-	_tabs.add_tab("  World Gen  ")
-	_tabs.add_tab("  Menu & HUD Settings  ")
+	_tabs.clip_tabs = true
+	_tabs.scrolling_enabled = true
+	_tabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tabs.add_tab(" Spawner ")
+	_tabs.add_tab(" Modded Items ")
+	_tabs.add_tab(" Vehicle & Gears ")
+	_tabs.add_tab(" Garage ")
+	_tabs.add_tab(" Shifter ")
+	_tabs.add_tab(" Attach & Tools ")
+	_tabs.add_tab(" World Gen ")
+	_tabs.add_tab(" Settings ")
 	_tabs.tab_changed.connect(_show_page)
 	col.add_child(_tabs)
 
@@ -1737,14 +2242,27 @@ func _build_ui() -> void:
 		_build_spawn_page(),
 		_build_modded_items_page(),
 		_build_vehicle_page(),
-		_build_manual_page(),
-		_build_tools_page(),
-		_build_world_page(),
-		_build_settings_page(),
+		_build_garage_page(),
+		_wrap_page_scroll(_build_manual_page()),
+		_wrap_page_scroll(_build_tools_page()),
+		_wrap_page_scroll(_build_world_page()),
+		_wrap_page_scroll(_build_settings_page()),
 	]
 	for p in _pages:
 		p.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		pages.add_child(p)
+
+
+func _wrap_page_scroll(inner: Control) -> Control:
+	var sc := ScrollContainer.new()
+	sc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	inner.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inner.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.add_child(inner)
+	return sc
 
 
 func _show_page(i: int) -> void:
@@ -1755,10 +2273,11 @@ func _show_page(i: int) -> void:
 		0: _refresh_spawnables()
 		1: _refresh_modded_items_tab()
 		2: _detect_target()
-		3: _refresh_manual_tab()
-		4: _refresh_tools_tab()
-		5: _refresh_world_tab()
-		6: _refresh_settings_tab()
+		3: _refresh_garage_tab()
+		4: _refresh_manual_tab()
+		5: _refresh_tools_tab()
+		6: _refresh_world_tab()
+		7: _refresh_settings_tab()
 
 
 func _register_accent_label(lbl: Label) -> void:
@@ -3837,6 +4356,10 @@ func _layout_hud_widgets() -> void:
 		_hud_panel.scale = Vector2(hs, hs)
 		var hcenter := Vector2(vs.x * _hud_pos_norm.x, vs.y * _hud_pos_norm.y)
 		_hud_panel.position = hcenter - _hud_panel.size * 0.5
+	if is_instance_valid(_hud_editor_dock):
+		var dock_w := minf(720.0, vs.x * 0.94)
+		_hud_editor_dock.offset_left = -dock_w * 0.5
+		_hud_editor_dock.offset_right = dock_w * 0.5
 
 
 func _widget_screen_rect(ctrl: Control, sc: float) -> Rect2:
@@ -4351,9 +4874,34 @@ func _restore_vehicle_auto_drive(v: Node) -> void:
 		v.set("_gear_hold", 0.0)
 
 
+func _sync_vehicle_ignition_locks(driven_v: Node, is_post: bool) -> void:
+	for veh in get_tree().get_nodes_in_group(&"vehicle"):
+		if not is_instance_valid(veh) or not ("ignition" in veh):
+			continue
+		var has_drv := (veh == driven_v) or (veh.has_method("driver") and veh.call("driver") != null)
+		var ign_on := bool(veh.get("ignition"))
+		if has_drv:
+			if is_post:
+				veh.set_meta(&"tldmm_keep_ign", ign_on)
+			continue
+		var can_pow := (not _fix_battery) or _vehicle_has_electric_power(veh) or ("engine_on" in veh and bool(veh.get("engine_on")))
+		if not is_post:
+			if bool(veh.get_meta(&"tldmm_keep_ign", false)) and not ign_on and can_pow:
+				veh.set("ignition", true)
+		else:
+			if ign_on:
+				veh.set_meta(&"tldmm_keep_ign", true)
+			elif bool(veh.get_meta(&"tldmm_keep_ign", false)):
+				if can_pow:
+					veh.set("ignition", true)
+				else:
+					veh.set_meta(&"tldmm_keep_ign", false)
+
+
 func _on_physics_pre(dt: float) -> void:
 	var p := _find_player()
 	var v := _driven_vehicle_of(p)
+	_sync_vehicle_ignition_locks(v, false)
 	if v == null:
 		return
 	if _fix_battery:
@@ -4526,6 +5074,7 @@ func _apply_manual_pre(v: Node, p: Node3D, dt: float) -> void:
 func _on_physics_post(dt: float) -> void:
 	var p := _find_player()
 	var v := _driven_vehicle_of(p)
+	_sync_vehicle_ignition_locks(v, true)
 	if v == null:
 		return
 	if _fix_battery:
@@ -5000,7 +5549,9 @@ func _build_settings_page() -> Control:
 	_scale_slider.step = 0.05
 	_scale_slider.value = _ui_scale
 	_scale_slider.value_changed.connect(func(v: float) -> void:
-		_scale_val_lbl.text = "%d%%" % roundi(v * 100.0))
+		_scale_val_lbl.text = "%d%%" % roundi(v * 100.0)
+		if not _scale_syncing:
+			_set_ui_scale(v, false))
 	_scale_slider.drag_ended.connect(func(_changed: bool) -> void:
 		_set_ui_scale(_scale_slider.value, true))
 	sc_col.add_child(_scale_slider)
@@ -5237,10 +5788,12 @@ func _build_settings_page() -> Control:
 
 
 func _refresh_settings_tab() -> void:
+	_scale_syncing = true
 	if _scale_slider:
 		_scale_slider.set_value_no_signal(_ui_scale)
 	if _scale_val_lbl:
 		_scale_val_lbl.text = "%d%%" % roundi(_ui_scale * 100.0)
+	_scale_syncing = false
 	if _menu_backup_check:
 		_menu_backup_check.set_pressed_no_signal(_menu_insert_backup)
 	if _menu_rebind_btn:
@@ -5279,6 +5832,11 @@ func _sync_color_controls() -> void:
 	_color_syncing = false
 
 
+func _on_viewport_resized() -> void:
+	_layout_hud_widgets()
+	_apply_ui_scale()
+
+
 func _set_ui_scale(new_scale: float, persist: bool) -> void:
 	_ui_scale = clampf(snappedf(new_scale, 0.05), 0.70, 1.40)
 	_apply_ui_scale()
@@ -5288,16 +5846,36 @@ func _set_ui_scale(new_scale: float, persist: bool) -> void:
 
 
 func _apply_ui_scale() -> void:
-	var s := clampf(_ui_scale, 0.70, 1.40)
-	if is_instance_valid(_panel):
-		var vs := get_viewport().get_visible_rect().size
-		if vs.x > 100.0 and vs.y > 100.0:
-			var max_unscaled := (vs * 0.96) / s
-			_panel.custom_minimum_size = Vector2(
-				clampf(minf(PANEL_SIZE.x, max_unscaled.x), 760.0, PANEL_SIZE.x),
-				clampf(minf(PANEL_SIZE.y, max_unscaled.y), 480.0, PANEL_SIZE.y))
-		_panel.scale = Vector2(s, s)
-		_panel.pivot_offset = _panel.size * 0.5
+	if not is_instance_valid(_panel):
+		return
+	var vs := get_viewport().get_visible_rect().size
+	if vs.x > 100.0 and vs.y > 100.0:
+		var base_sz := Vector2(
+			minf(PANEL_SIZE.x, maxf(vs.x * 0.94, 720.0)),
+			minf(PANEL_SIZE.y, maxf(vs.y * 0.92, 460.0)))
+		_panel.custom_minimum_size = base_sz
+		_panel.size = _panel.get_combined_minimum_size().max(base_sz)
+	_center_panel_scaled()
+
+
+func _center_panel_scaled() -> void:
+	if not is_instance_valid(_panel):
+		return
+	var vs := get_viewport().get_visible_rect().size
+	if vs.x < 100.0 or vs.y < 100.0:
+		return
+	var want_s := clampf(_ui_scale, 0.70, 1.40)
+	var p_sz := _panel.size
+	if p_sz.x < 10.0 or p_sz.y < 10.0:
+		p_sz = _panel.custom_minimum_size
+	var max_fit := minf((vs.x * 0.97) / maxf(p_sz.x, 1.0), (vs.y * 0.95) / maxf(p_sz.y, 1.0))
+	var eff_s := minf(want_s, maxf(max_fit, 0.45))
+	_panel.pivot_offset = Vector2.ZERO
+	_panel.scale = Vector2(eff_s, eff_s)
+	var scaled_sz := p_sz * eff_s
+	_panel.position = Vector2(
+		maxf((vs.x - scaled_sz.x) * 0.5, 4.0),
+		maxf((vs.y - scaled_sz.y) * 0.5, 4.0))
 
 
 func _set_accent_color(new_col: Color, persist: bool) -> void:
@@ -5628,10 +6206,11 @@ func _update_world_tab_status() -> void:
 	if not is_instance_valid(_world_status_lbl):
 		return
 	var w := _active_game_world()
-	var w_txt := "In Main Menu (applies when you Start a world)"
+	var w_txt := "In Main Menu (New Worlds use Mod Menu Default below)"
 	if w != null:
-		w_txt = "Active World (Seed: %s)" % str(w.get("world_seed"))
-	_world_status_lbl.text = "%s\nBiome Mode: %s   ·   Buildings: %.2f×   ·   Loot: %.2f×" % [
+		var cur_bm := _current_world_biome_mode()
+		w_txt = "Active World Biome: %s (Seed: %s · saved separately per save)" % [_biome_mode_label(cur_bm), str(w.get("world_seed"))]
+	_world_status_lbl.text = "%s\nNew-World / Selected Biome: %s   ·   Buildings: %.2f×   ·   Loot: %.2f×" % [
 		w_txt, _biome_mode_label(_world_biome_mode), _building_mult, _loot_mult]
 
 
@@ -5841,15 +6420,550 @@ func _active_game_world() -> Node:
 	return null
 
 
+var _saves_loading_override := false
+
+
+func _load_world_biomes_registry() -> void:
+	_save_biome_map.clear()
+	_seed_biome_map.clear()
+	var cfg := ConfigFile.new()
+	if cfg.load(WORLD_BIOMES_PATH) != OK:
+		return
+	if cfg.has_section("saves"):
+		for k: String in cfg.get_section_keys("saves"):
+			_save_biome_map[k] = str(cfg.get_value("saves", k, ""))
+	if cfg.has_section("seeds"):
+		for k: String in cfg.get_section_keys("seeds"):
+			_seed_biome_map[k] = str(cfg.get_value("seeds", k, ""))
+
+
+func _save_world_biomes_registry() -> void:
+	DirAccess.make_dir_recursive_absolute("user://mods")
+	var cfg := ConfigFile.new()
+	for k: Variant in _save_biome_map:
+		cfg.set_value("saves", str(k), str(_save_biome_map[k]))
+	for k: Variant in _seed_biome_map:
+		cfg.set_value("seeds", str(k), str(_seed_biome_map[k]))
+	cfg.save(WORLD_BIOMES_PATH)
+
+
+func _is_valid_biome_key(k: String) -> bool:
+	for bm: Array in BIOME_MODES:
+		if str(bm[0]) == k:
+			return true
+	return false
+
+
+func _current_world_biome_mode() -> String:
+	var w := _active_game_world()
+	if w != null:
+		if w.has_meta(&"tldmm_world_biome"):
+			return str(w.get_meta(&"tldmm_world_biome"))
+		var terrain := w.get_node_or_null(^"Terrain")
+		if terrain != null:
+			var cur_gen: Variant = terrain.get("generator")
+			if cur_gen is Resource and (cur_gen as Resource).has_meta(&"tldmm_applied_mode"):
+				return str((cur_gen as Resource).get_meta(&"tldmm_applied_mode"))
+		return "vanilla"
+	return _active_save_biome if _active_save_biome != "" else _world_biome_mode
+
+
+func _hook_saves_signals() -> void:
+	if _saves_hooked:
+		return
+	var saves := get_node_or_null(^"/root/Saves")
+	if saves == null:
+		return
+	_saves_hooked = true
+	if saves.has_signal(&"collecting"):
+		saves.connect(&"collecting", Callable(self, "_on_saves_collecting"))
+	if saves.has_signal(&"opening"):
+		saves.connect(&"opening", Callable(self, "_on_saves_opening"))
+	if saves.has_signal(&"restoring"):
+		saves.connect(&"restoring", Callable(self, "_on_saves_restoring"))
+	if saves.has_signal(&"saved"):
+		saves.connect(&"saved", Callable(self, "_on_saves_saved"))
+	if saves.has_signal(&"loaded"):
+		saves.connect(&"loaded", Callable(self, "_on_saves_loaded"))
+
+
+func _on_saves_collecting(extra: Dictionary) -> void:
+	var scene := get_tree().current_scene
+	extra["tldmm"] = _collect_save_state(scene)
+
+
+func _on_saves_saved(save_name: String) -> void:
+	var cur_bm := _current_world_biome_mode()
+	if save_name != "":
+		_save_biome_map[save_name.to_lower()] = cur_bm
+	var w := _active_game_world()
+	if w != null and "world_seed" in w:
+		var ws := int(w.get("world_seed"))
+		if ws != 0:
+			_seed_biome_map[str(ws)] = cur_bm
+	_save_world_biomes_registry()
+
+
+func _on_saves_opening(extra: Dictionary) -> void:
+	_pending_load_state = (extra.get("tldmm", {}) as Dictionary).duplicate(true) if extra.get("tldmm") is Dictionary else {}
+	_pending_load_seed = int(extra.get("tld_seed", 0))
+	var bm := str(_pending_load_state.get("biome_mode", extra.get("tldmm_biome_mode", "")))
+	if bm == "" and _pending_load_seed != 0 and _seed_biome_map.has(str(_pending_load_seed)):
+		bm = str(_seed_biome_map[str(_pending_load_seed)])
+	_pending_load_biome = bm if (bm != "" and _is_valid_biome_key(bm)) else ""
+
+
+func _on_saves_restoring(extra: Dictionary) -> void:
+	var st: Dictionary = _pending_load_state.duplicate(true)
+	if st.is_empty() and extra.get("tldmm") is Dictionary:
+		st = (extra["tldmm"] as Dictionary).duplicate(true)
+	_pending_load_state.clear()
+	var root := get_tree().current_scene
+	if root != null and not st.is_empty():
+		_restore_save_state(st, root)
+
+
+func _on_saves_loaded(save_name: String) -> void:
+	var cur_bm := _current_world_biome_mode()
+	if save_name != "":
+		_save_biome_map[save_name.to_lower()] = cur_bm
+	var w := _active_game_world()
+	if w != null and "world_seed" in w:
+		var ws := int(w.get("world_seed"))
+		if ws != 0:
+			_seed_biome_map[str(ws)] = cur_bm
+	_save_world_biomes_registry()
+	_update_world_tab_status()
+
+
+func _collect_save_state(scene: Node) -> Dictionary:
+	var out: Dictionary = {
+		"biome_mode": _current_world_biome_mode(),
+		"building_mult": _building_mult,
+		"loot_mult": _loot_mult,
+		"vehicles": {},
+		"batteries_mounted": {},
+		"batteries_loose": {},
+		"batteries_loose_pos": [],
+		"liquids": {},
+		"items": [],
+		"attached_vanilla": [],
+	}
+	if not is_instance_valid(scene):
+		return out
+
+	var veh_dict: Dictionary = out["vehicles"] as Dictionary
+	var mbat_dict: Dictionary = out["batteries_mounted"] as Dictionary
+	for v in get_tree().get_nodes_in_group(&"vehicle"):
+		if not is_instance_valid(v) or not (v == scene or scene.is_ancestor_of(v)):
+			continue
+		var vp := str(scene.get_path_to(v))
+		var vrec: Dictionary = {}
+		if v.has_meta(&"tldmm_garage_colors"):
+			vrec["colors"] = (v.get_meta(&"tldmm_garage_colors", {}) as Dictionary).duplicate(true)
+		if bool(v.get_meta(&"tldmm_clean", false)):
+			vrec["clean"] = true
+		if v.has_meta(META_MULT) or v.has_meta(META_GEAR_MULT) or v.has_meta(META_GEAR_COUNT) or v.has_meta(META_CUSTOM_RATIOS):
+			vrec["tuning"] = {
+				"mult": (_mult_of(v) as Dictionary).duplicate(true) if v.has_meta(META_MULT) else {},
+				"gear_mult": (_gear_mult_of(v) as Dictionary).duplicate(true) if v.has_meta(META_GEAR_MULT) else {},
+				"gear_count": int(v.get_meta(META_GEAR_COUNT, 0)),
+				"custom_ratios": (v.get_meta(META_CUSTOM_RATIOS, []) as Array).duplicate(true),
+			}
+		if v.has_meta(&"tldmm_nos_dial"):
+			vrec["nos_dial"] = _get_vehicle_nos_dial(v)
+		if ("ignition" in v and bool(v.get("ignition"))) or bool(v.get_meta(&"tldmm_keep_ign", false)):
+			vrec["ignition"] = bool(v.get("ignition")) if "ignition" in v else false
+			vrec["keep_ign"] = bool(v.get_meta(&"tldmm_keep_ign", false))
+		if not vrec.is_empty():
+			veh_dict[vp] = vrec
+		var bn := v.get_node_or_null(^"Battery")
+		if bn != null:
+			mbat_dict[vp] = _get_battery_charge(bn)
+
+	var lbat_dict: Dictionary = out["batteries_loose"] as Dictionary
+	var lbat_pos: Array = out["batteries_loose_pos"] as Array
+	for pt in get_tree().get_nodes_in_group(&"vehicle_part"):
+		if not is_instance_valid(pt) or pt.is_queued_for_deletion() or not (pt == scene or scene.is_ancestor_of(pt)):
+			continue
+		if str(pt.get("part_type")) == "car01_battery":
+			var ch := _get_battery_charge(pt)
+			lbat_dict[str(scene.get_path_to(pt))] = ch
+			if pt is Node3D:
+				lbat_pos.append([(pt as Node3D).global_position, ch])
+
+	var liq_dict: Dictionary = out["liquids"] as Dictionary
+	for rb in scene.find_children("*", "RigidBody3D", true, false):
+		if rb.has_meta(&"liquid") and not _is_modded_item_node(rb):
+			var lq: Variant = rb.get_meta(&"liquid")
+			if lq is Dictionary and (str((lq as Dictionary).get("kind", "")) == "nitrogen" or bool(rb.get_meta(&"tldmm_custom_liquid", false))):
+				liq_dict[str(scene.get_path_to(rb))] = (lq as Dictionary).duplicate(true)
+
+	# Save all modded procedural items (NOS Bottle, Digital Dash, Modded Lights, Armored Safes)
+	var items_arr: Array = out["items"] as Array
+	var mod_seen: Dictionary = {}
+	for grp: StringName in [&"tldmm_nos_bottle", &"tldmm_digital_dash", &"tldmm_mod_light", &"tldmm_mod_safe"]:
+		for n in get_tree().get_nodes_in_group(grp):
+			if not is_instance_valid(n) or n.is_queued_for_deletion() or not (n is Node3D) or not scene.is_ancestor_of(n):
+				continue
+			var nid := n.get_instance_id()
+			if mod_seen.has(nid):
+				continue
+			mod_seen[nid] = true
+			var par := n.get_parent()
+			var p_path := str(scene.get_path_to(par)) if par != null and (par == scene or scene.is_ancestor_of(par)) else "."
+			var rec: Dictionary = {
+				"node_name": str(n.name),
+				"parent_path": p_path,
+				"node_path": str(scene.get_path_to(n)),
+				"local_xf": (n as Node3D).transform,
+				"freeze": (n as RigidBody3D).freeze if n is RigidBody3D else false,
+			}
+			if n.is_in_group(&"tldmm_nos_bottle"):
+				rec["kind"] = "nos_bottle"
+				rec["liquid"] = (n.get_meta(&"liquid", {"kind": "nitrogen", "amount": NOS_BOTTLE_CAP}) as Dictionary).duplicate(true)
+				rec["nos_dial"] = _get_nos_bottle_dial(n)
+			elif n.is_in_group(&"tldmm_digital_dash"):
+				rec["kind"] = "digital_dash"
+				rec["dash_want_on"] = bool(n.get_meta(&"tldmm_dash_want_on", true))
+			elif n.is_in_group(&"tldmm_mod_light"):
+				rec["kind"] = "light"
+				rec["subkind"] = str(n.get_meta(&"tldmm_light_kind", "spot_light"))
+				rec["light_want_on"] = bool(n.get_meta(&"tldmm_light_want_on", false))
+				rec["light_color"] = n.get_meta(&"tldmm_light_color", Color.WHITE)
+				rec["light_brightness"] = float(n.get_meta(&"tldmm_light_brightness", 1.0))
+			elif n.is_in_group(&"tldmm_mod_safe"):
+				rec["kind"] = "safe"
+				rec["subkind"] = str(n.get_meta(&"tldmm_safe_kind", "safe_medium"))
+				var sl := n.get_node_or_null(^"SafeLid")
+				rec["door_open"] = float(sl.get("_target")) if sl != null else 0.0
+				var c_list: Array = []
+				var row_map: Variant = _safe_riding.get(nid, {})
+				if row_map is Dictionary:
+					for iid: Variant in row_map as Dictionary:
+						var row: Array = (row_map as Dictionary)[iid] as Array
+						var ci_obj := instance_from_id(int(iid))
+						if ci_obj is Node and is_instance_valid(ci_obj as Object) and scene.is_ancestor_of(ci_obj as Node):
+							c_list.append({
+								"path": str(scene.get_path_to(ci_obj as Node)),
+								"rel_xf": row[0] if row.size() >= 1 else Transform3D.IDENTITY,
+							})
+				rec["cargo"] = c_list
+			var att := n.get_node_or_null(^"Attachable")
+			if att != null:
+				rec["attached"] = bool(att.get("attached"))
+				if bool(rec["attached"]):
+					rec["att_data"] = _serialize_attach_node(att, scene)
+			items_arr.append(rec)
+
+	# Save Universal-Attached non-modded items so dynamically added Attachable stays mounted on load
+	var av_arr: Array = out["attached_vanilla"] as Array
+	for att in get_tree().get_nodes_in_group(&"tld_attachable"):
+		if not is_instance_valid(att) or not bool(att.get("attached")):
+			continue
+		var prop := att.get_parent()
+		if prop == null or not is_instance_valid(prop) or _is_modded_item_node(prop) or not scene.is_ancestor_of(prop):
+			continue
+		var adata := _serialize_attach_node(att, scene)
+		adata["prop_path"] = str(scene.get_path_to(prop))
+		av_arr.append(adata)
+
+	return out
+
+
+func _is_modded_item_node(n: Node) -> bool:
+	return n.is_in_group(&"tldmm_nos_bottle") or n.is_in_group(&"tldmm_digital_dash") or n.is_in_group(&"tldmm_mod_light") or n.is_in_group(&"tldmm_mod_safe")
+
+
+func _serialize_attach_node(att: Node, scene: Node) -> Dictionary:
+	var tgt_path := str(att.get("target_path"))
+	var tgt_v: Variant = att.get("_target")
+	if tgt_v is Node and is_instance_valid(tgt_v as Object) and scene.is_ancestor_of(tgt_v as Node):
+		tgt_path = str(scene.get_path_to(tgt_v as Node))
+	return {
+		"target_path": tgt_path,
+		"point": att.get("point") if att.get("point") is Vector3 else Vector3.ZERO,
+		"basis": att.get("_basis") if att.get("_basis") is Basis else Basis.IDENTITY,
+		"local_basis": att.get("_local_basis") if att.get("_local_basis") is Basis else Basis.IDENTITY,
+		"rigid": bool(att.get("rigid")),
+		"sits": bool(att.get("sits")),
+		"hang_at": att.get("hang_at") if att.get("hang_at") is Vector3 else Vector3.ZERO,
+	}
+
+
+func _apply_serialized_attach(att: Node, adata: Dictionary, root: Node) -> void:
+	if not is_instance_valid(att):
+		return
+	att.set("rigid", bool(adata.get("rigid", true)))
+	att.set("sits", bool(adata.get("sits", false)))
+	att.set("hang_at", adata.get("hang_at", Vector3.ZERO))
+	var tp := str(adata.get("target_path", ""))
+	var pt := adata.get("point", Vector3.ZERO) as Vector3
+	var bs := adata.get("basis", Basis.IDENTITY) as Basis
+	var lb := adata.get("local_basis", Basis.IDENTITY) as Basis
+	if tp != "":
+		var tgt := root.get_node_or_null(NodePath(tp))
+		if tgt == null:
+			# Normalize relative path if root != current_scene in tests
+			att.set("_target", null)
+		else:
+			att.set("_target", tgt)
+			att.set("target_path", tp)
+			att.set("point", pt)
+			att.set("attached", true)
+			att.set("_basis", bs)
+			att.set("_local_basis", lb)
+			var body := att.get_parent() as RigidBody3D
+			if body:
+				body.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+				body.freeze = true
+				body.linear_velocity = Vector3.ZERO
+				body.angular_velocity = Vector3.ZERO
+				body.set_meta(&"carry_frozen", true)
+				body.set_meta(&"attached_to", tgt)
+			return
+	att.call("_attach", tp, pt, bs)
+	if bool(att.get("rigid")):
+		att.set("_local_basis", lb)
+
+
+func _restore_save_state(st: Dictionary, root: Node) -> void:
+	if not is_instance_valid(root) or st.is_empty():
+		return
+
+	# 1. Vehicles (clean, garage colors, tuning, NOS dial)
+	var veh_dict: Variant = st.get("vehicles", {})
+	if veh_dict is Dictionary:
+		for vp: Variant in veh_dict as Dictionary:
+			var v := root.get_node_or_null(NodePath(str(vp)))
+			var vrec_v: Variant = (veh_dict as Dictionary)[vp]
+			if v == null or not (vrec_v is Dictionary):
+				continue
+			var vrec := vrec_v as Dictionary
+			if bool(vrec.get("clean", false)):
+				_clean_vehicle_rust_and_dirt(v)
+			if vrec.get("colors") is Dictionary and not (vrec["colors"] as Dictionary).is_empty():
+				_apply_garage_colors_to_vehicle(v, (vrec["colors"] as Dictionary).duplicate(true))
+			var t_v: Variant = vrec.get("tuning", {})
+			if t_v is Dictionary and not (t_v as Dictionary).is_empty():
+				var td := t_v as Dictionary
+				_base_of(v)
+				if td.get("mult") is Dictionary and not (td["mult"] as Dictionary).is_empty():
+					v.set_meta(META_MULT, (td["mult"] as Dictionary).duplicate(true))
+				if td.get("gear_mult") is Dictionary and not (td["gear_mult"] as Dictionary).is_empty():
+					v.set_meta(META_GEAR_MULT, (td["gear_mult"] as Dictionary).duplicate(true))
+				var gc := int(td.get("gear_count", 0))
+				if gc > 0:
+					_set_vehicle_gear_count(v, gc)
+				if td.get("custom_ratios") is Array and not (td["custom_ratios"] as Array).is_empty():
+					v.set_meta(META_CUSTOM_RATIOS, (td["custom_ratios"] as Array).duplicate(true))
+				_apply_tuning(v)
+			if vrec.has("nos_dial"):
+				v.set_meta(&"tldmm_nos_dial", float(vrec.get("nos_dial", 0.60)))
+			if vrec.has("keep_ign"):
+				v.set_meta(&"tldmm_keep_ign", bool(vrec.get("keep_ign", false)))
+			if vrec.has("ignition") and "ignition" in v:
+				v.set("ignition", bool(vrec.get("ignition", false)))
+
+	# 2. Mounted & loose batteries
+	var mbat: Variant = st.get("batteries_mounted", {})
+	if mbat is Dictionary:
+		for vp: Variant in mbat as Dictionary:
+			var v := root.get_node_or_null(NodePath(str(vp)))
+			if v != null:
+				_set_vehicle_battery_charge(v, float((mbat as Dictionary)[vp]))
+				var bn := v.get_node_or_null(^"Battery")
+				if bn != null:
+					v.set_meta(&"tldmm_bat_was_mounted", bool(bn.get("mounted")))
+
+	var matched_loose: Dictionary = {}
+	var lbat: Variant = st.get("batteries_loose", {})
+	if lbat is Dictionary:
+		for lp: Variant in lbat as Dictionary:
+			var pt := root.get_node_or_null(NodePath(str(lp)))
+			if pt != null:
+				_set_battery_charge_value(pt, float((lbat as Dictionary)[lp]))
+				matched_loose[pt.get_instance_id()] = true
+	var lbat_pos: Variant = st.get("batteries_loose_pos", [])
+	if lbat_pos is Array and not (lbat_pos as Array).is_empty():
+		for row_v: Variant in lbat_pos as Array:
+			if not (row_v is Array) or (row_v as Array).size() < 2:
+				continue
+			var pos := (row_v as Array)[0] as Vector3
+			var ch := float((row_v as Array)[1])
+			var best_pt: Node = null
+			var best_d := 2.0
+			for pt in get_tree().get_nodes_in_group(&"vehicle_part"):
+				if not is_instance_valid(pt) or matched_loose.has(pt.get_instance_id()) or not (pt is Node3D):
+					continue
+				if str(pt.get("part_type")) == "car01_battery":
+					var d := (pt as Node3D).global_position.distance_to(pos)
+					if d < best_d:
+						best_d = d
+						best_pt = pt
+			if best_pt != null:
+				_set_battery_charge_value(best_pt, ch)
+				matched_loose[best_pt.get_instance_id()] = true
+
+	# 3. Custom liquids (Nitrogen jerrycans, etc.)
+	var liq_d: Variant = st.get("liquids", {})
+	if liq_d is Dictionary:
+		for lp: Variant in liq_d as Dictionary:
+			var rb := root.get_node_or_null(NodePath(str(lp)))
+			var lv: Variant = (liq_d as Dictionary)[lp]
+			if rb != null and lv is Dictionary:
+				rb.set_meta(&"liquid", (lv as Dictionary).duplicate(true))
+				rb.set_meta(&"tldmm_custom_liquid", true)
+
+	# 4. Pass 1: Respawn all modded items (Safes, NOS Bottles, Digital Dash, Modded Lights)
+	var items_v: Variant = st.get("items", [])
+	var spawned_recs: Array[Array] = []
+	if items_v is Array:
+		for rv: Variant in items_v as Array:
+			if not (rv is Dictionary):
+				continue
+			var rec := rv as Dictionary
+			var npath := str(rec.get("node_path", ""))
+			var node: RigidBody3D = root.get_node_or_null(NodePath(npath)) as RigidBody3D if npath != "" else null
+			var kind := str(rec.get("kind", ""))
+			if node == null:
+				if kind == "nos_bottle":
+					var lq: Variant = rec.get("liquid", {})
+					var amt := float((lq as Dictionary).get("amount", NOS_BOTTLE_CAP)) if lq is Dictionary else NOS_BOTTLE_CAP
+					node = _create_nos_bottle_node(amt, float(rec.get("nos_dial", 0.60)))
+				elif kind == "digital_dash":
+					node = _create_digital_dash_node()
+				elif kind == "light":
+					node = _create_mod_light_node(str(rec.get("subkind", "spot_light")))
+				elif kind == "safe":
+					node = _create_mod_safe_node(str(rec.get("subkind", "safe_medium")))
+				if node == null:
+					continue
+				node.name = str(rec.get("node_name", node.name))
+				var p_path := str(rec.get("parent_path", "."))
+				var par := root.get_node_or_null(NodePath(p_path)) if p_path != "." and p_path != "" else root
+				if par == null:
+					par = root
+				par.add_child(node)
+			if rec.get("local_xf") is Transform3D:
+				node.transform = rec["local_xf"] as Transform3D
+			if kind == "nos_bottle":
+				if rec.get("liquid") is Dictionary:
+					node.set_meta(&"liquid", (rec["liquid"] as Dictionary).duplicate(true))
+				_set_nos_bottle_dial(node, float(rec.get("nos_dial", 0.60)), false)
+			elif kind == "digital_dash":
+				node.set_meta(&"tldmm_dash_want_on", bool(rec.get("dash_want_on", true)))
+			elif kind == "light":
+				if rec.get("light_color") is Color:
+					node.set_meta(&"tldmm_light_color", rec["light_color"])
+				node.set_meta(&"tldmm_light_brightness", float(rec.get("light_brightness", 1.0)))
+				node.set_meta(&"tldmm_light_want_on", bool(rec.get("light_want_on", false)))
+			elif kind == "safe":
+				var d_open := float(rec.get("door_open", 0.0))
+				var sl := node.get_node_or_null(^"SafeLid")
+				if sl != null:
+					sl.set("_target", d_open)
+					sl.set("_amount", d_open)
+					sl.set("_posed", -1.0)
+					var u := sl.get_node_or_null(^"Usable")
+					if u != null:
+						u.set("on", d_open > 0.5)
+			spawned_recs.append([node, rec])
+
+	# 5. Pass 2: Restore attachments & Safe cargo once all vehicles, doors & modded items exist
+	for pair: Array in spawned_recs:
+		var node := pair[0] as RigidBody3D
+		var rec := pair[1] as Dictionary
+		if bool(rec.get("attached", false)) and rec.get("att_data") is Dictionary:
+			var att := node.get_node_or_null(^"Attachable")
+			if att != null:
+				_apply_serialized_attach(att, rec["att_data"] as Dictionary, root)
+		if str(rec.get("kind", "")) == "safe" and rec.get("cargo") is Array:
+			for cv: Variant in rec["cargo"] as Array:
+				if not (cv is Dictionary):
+					continue
+				var cdict := cv as Dictionary
+				var cpath := str(cdict.get("path", ""))
+				var ci := root.get_node_or_null(NodePath(cpath)) as RigidBody3D
+				if ci != null:
+					var rxf := cdict.get("rel_xf", Transform3D.IDENTITY) as Transform3D
+					ci.global_transform = node.global_transform * rxf
+					_safe_park_item(node, ci, _attached_vehicle_of_prop(node))
+
+	var av_v: Variant = st.get("attached_vanilla", [])
+	if av_v is Array:
+		for av_item: Variant in av_v as Array:
+			if not (av_item is Dictionary):
+				continue
+			var adata := av_item as Dictionary
+			var pp := str(adata.get("prop_path", ""))
+			var prop := root.get_node_or_null(NodePath(pp)) as RigidBody3D
+			if prop == null:
+				continue
+			var att := prop.get_node_or_null(^"Attachable")
+			if att == null:
+				if _attach_script_cache == null and ResourceLoader.exists(ATTACHABLE_SCRIPT):
+					_attach_script_cache = load(ATTACHABLE_SCRIPT) as GDScript
+				if _attach_script_cache != null:
+					att = _attach_script_cache.new()
+					att.set_meta(META_AUTO_ATTACH, true)
+					prop.add_child(att)
+			if att != null:
+				_apply_serialized_attach(att, adata, root)
+
+	_sync_attached_bodies(true)
+	_sync_safe_cargo(true)
+	_tick_digital_dashboards()
+	_tick_mod_lights()
+	_post_restore_sync.call_deferred(root.get_instance_id())
+
+
+func _post_restore_sync(root_id: int) -> void:
+	var obj := instance_from_id(root_id)
+	if not (obj is Node) or not is_instance_valid(obj as Object):
+		return
+	_sync_attached_bodies(true)
+	_sync_safe_cargo(true)
+	_tick_digital_dashboards()
+	_tick_mod_lights()
+
+
+func _is_loading_save() -> bool:
+	if _saves_loading_override:
+		return true
+	var saves := get_node_or_null(^"/root/Saves")
+	if saves != null:
+		if saves.has_method("is_loading") and bool(saves.call("is_loading")):
+			return true
+		if "_loading" in saves and bool(saves.get("_loading")):
+			return true
+	return false
+
+
 func _on_tree_node_added(n: Node) -> void:
 	if not is_instance_valid(n):
 		return
-	# When a gameplay world enters tree, inject biome generator SYNCHRONOUSLY before tld_world._ready()!
+	# When loading an existing save, restore ONLY that save's locked biome (never overwriting with another save/menu biome);
+	# when creating a new world, apply _world_biome_mode unless Vanilla Game Default is selected.
 	if n.name == &"Terrain" or n.is_in_group(&"alapok_terrain"):
 		var parent := n.get_parent()
 		if parent != null and "world_seed" in parent and not bool(parent.get("menu_mode")):
-			_apply_world_biome_to_world(parent)
-			_apply_world_biome_by_id.call_deferred(parent.get_instance_id())
+			var wseed := int(parent.get("world_seed"))
+			var target_bm := _world_biome_mode
+			if _is_loading_save():
+				target_bm = _pending_load_biome
+				if target_bm == "" and wseed != 0 and _seed_biome_map.has(str(wseed)):
+					target_bm = str(_seed_biome_map[str(wseed)])
+				if target_bm == "":
+					target_bm = _world_biome_mode if (_world_biome_mode != "dynamic" and _world_biome_mode != "vanilla") else "vanilla"
+				_pending_load_biome = ""
+				_pending_load_seed = 0
+			_active_save_biome = target_bm
+			parent.set_meta(&"tldmm_world_biome", target_bm)
+			if target_bm != "vanilla":
+				_apply_world_biome_to_world(parent, false, target_bm)
+			if wseed != 0 and not _is_loading_save():
+				_seed_biome_map[str(wseed)] = target_bm
 	elif not bool(n.get_meta(&"tldmm_extra_bset", false)) and (n.is_in_group(&"tld_building_sets") or n.name in [&"Buildings", &"Towers", &"WaterTowers", &"Shacks"]):
 		var bp := n.get_parent()
 		if bp != null and (not ("menu_mode" in bp) or not bool(bp.get("menu_mode"))):
@@ -5872,31 +6986,45 @@ func _apply_biome_live() -> bool:
 	var w := _active_game_world()
 	if w == null:
 		return false
-	_apply_world_biome_to_world(w, true)
+	_active_save_biome = _world_biome_mode
+	w.set_meta(&"tldmm_world_biome", _world_biome_mode)
+	_apply_world_biome_to_world(w, true, _world_biome_mode)
+	if "world_seed" in w:
+		var ws := int(w.get("world_seed"))
+		if ws != 0:
+			_seed_biome_map[str(ws)] = _world_biome_mode
+	var saves := get_node_or_null(^"/root/Saves")
+	if saves != null and "current_save" in saves:
+		var cs := str(saves.get("current_save"))
+		if cs != "":
+			_save_biome_map[cs.to_lower()] = _world_biome_mode
+	_save_world_biomes_registry()
+	_update_world_tab_status()
 	return true
 
 
-func _apply_world_biome_to_world(world: Node, force_rebuild: bool = false) -> void:
+func _apply_world_biome_to_world(world: Node, force_rebuild: bool = false, mode_override: String = "") -> void:
 	if not is_instance_valid(world) or bool(world.get("menu_mode")):
 		return
 	var terrain := world.get_node_or_null(^"Terrain")
 	if terrain == null:
 		return
+	var mode_use := mode_override if mode_override != "" else _world_biome_mode
 	var cur_gen: Variant = terrain.get("generator")
-	if not force_rebuild and cur_gen is Resource and (cur_gen as Resource).get_meta(&"tldmm_applied_mode", "") == _world_biome_mode:
+	if not force_rebuild and cur_gen is Resource and (cur_gen as Resource).get_meta(&"tldmm_applied_mode", "") == mode_use:
 		return
-	var wseed: int = 0
-	var seed_scr: Variant = load("res://addons/tld_items/tld_seed.gd")
-	if seed_scr != null and seed_scr.has_method("seed_for_world"):
-		wseed = int(seed_scr.call("seed_for_world"))
-	if wseed == 0 and "world_seed" in world:
-		wseed = int(world.get("world_seed"))
+	var wseed: int = int(world.get("world_seed")) if "world_seed" in world else 0
+	if wseed == 0:
+		var seed_scr: Variant = load("res://addons/tld_items/tld_seed.gd")
+		if seed_scr != null and seed_scr.has_method("seed_now"):
+			wseed = int(seed_scr.call("seed_now"))
 	if wseed == 0:
 		wseed = 12345
-	var gen := _build_world_generator(_world_biome_mode, wseed)
+	var gen := _build_world_generator(mode_use, wseed)
 	if gen != null:
-		gen.set_meta(&"tldmm_applied_mode", _world_biome_mode)
+		gen.set_meta(&"tldmm_applied_mode", mode_use)
 		terrain.set("generator", gen)
+		world.set_meta(&"tldmm_world_biome", mode_use)
 
 
 func _make_scatter_layer(res_key: String, density: float, scale_range: Vector2, max_slope: float = 28.0) -> Resource:
@@ -5952,6 +7080,8 @@ func _build_world_generator(mode_key: String, world_seed: int) -> Resource:
 	var tw_script: Variant = load("res://addons/tld_items/tld_world.gd")
 	if tw_script and tw_script.has_method("make_generator"):
 		gen = tw_script.call("make_generator", world_seed)
+	if mode_key == "vanilla":
+		return gen if gen != null else tg_script.new()
 	if gen == null:
 		gen = tg_script.new()
 	gen.set("seed", world_seed)
@@ -6391,6 +7521,8 @@ func _consume_nearest_loose_charge(world_pos: Vector3) -> float:
 
 
 func _tick_battery_system(dt: float) -> void:
+	if _is_loading_save():
+		return
 	# Snapshot existing loose batteries BEFORE checking mount transitions so just-mounted batteries aren't lost
 	_capture_loose_batteries()
 
@@ -6467,6 +7599,7 @@ func _tick_battery_system(dt: float) -> void:
 
 	_prune_loose_bat_cache()
 	_tick_digital_dashboards()
+	_tick_mod_lights()
 
 
 func _vehicle_has_electric_power(v: Node) -> bool:
@@ -6474,15 +7607,22 @@ func _vehicle_has_electric_power(v: Node) -> bool:
 		return false
 	var bn := v.get_node_or_null(^"Battery")
 	if bn == null:
-		return true
+		return false
 	var mounted := bool(bn.get("mounted"))
 	if not mounted:
 		return false
 	return _get_battery_charge(bn) > 0.01 or (("engine_on" in v) and bool(v.get("engine_on")))
 
 
+func _vehicle_has_ignition_power(v: Node) -> bool:
+	if not _vehicle_has_electric_power(v):
+		return false
+	return ("ignition" in v) and bool(v.get("ignition"))
+
+
 func _attached_electrics_drain(v: Node) -> float:
 	var drain := 0.0
+	var ign_pwr := _vehicle_has_ignition_power(v)
 	for att in get_tree().get_nodes_in_group(&"tld_attachable"):
 		if not is_instance_valid(att) or not bool(att.get("attached")):
 			continue
@@ -6495,8 +7635,10 @@ func _attached_electrics_drain(v: Node) -> float:
 		var tv := prop.get_node_or_null(^"TV")
 		if tv != null and (bool(tv.get("on")) or bool(tv.get("playing"))):
 			drain += 0.0030
-		if prop.is_in_group(&"tldmm_digital_dash") and bool(prop.get_meta(&"tldmm_dash_active", false)):
-			drain += 0.0015
+		if ign_pwr and prop.is_in_group(&"tldmm_digital_dash") and bool(prop.get_meta(&"tldmm_dash_active", false)):
+			drain += DIGITAL_DASH_DRAIN
+		if ign_pwr and prop.is_in_group(&"tldmm_mod_light") and bool(prop.get_meta(&"tldmm_light_active", false)):
+			drain += MOD_LIGHT_DRAIN
 	return drain
 
 
@@ -6524,6 +7666,11 @@ func _cutoff_attached_electrics(v: Node) -> bool:
 				tv.call("set_on", false)
 			elif "on" in tv:
 				tv.set("on", false)
+		if prop.is_in_group(&"tldmm_mod_light") and (bool(prop.get_meta(&"tldmm_light_active", false)) or bool(prop.get_meta(&"tldmm_light_want_on", false))):
+			any = true
+			prop.set_meta(&"tldmm_light_want_on", false)
+			prop.set_meta(&"tldmm_light_active", false)
+			_refresh_mod_light(prop)
 	return any
 
 
@@ -6586,6 +7733,7 @@ func _enforce_battery_physics(v: Node, is_post: bool) -> void:
 		if "ignition" in v and bool(v.get("ignition")):
 			tried_elec = true
 			v.set("ignition", false)
+		v.set_meta(&"tldmm_keep_ign", false)
 	if "lights_on" in v and bool(v.get("lights_on")):
 		tried_elec = true
 		if v.has_method("set_lights"):
@@ -7336,16 +8484,16 @@ func _maybe_spawn_nos_loot_in_building(bset: Node, building: Node3D, holder: Nod
 	else:
 		spawn_xf = Transform3D(Basis(), building.global_position + Vector3(0.0, 0.9, 0.0))
 
-	# Alternate between NOS Bottle (~50%), 20L Nitrogen Jerrycan (~30%), and Digital Dash (~20%)
+	# Alternate between NOS Bottle (~28%), 20L Nitrogen Can (~16%), Digital Dash (~14%), Modded Lights (~22%), and Safes (~20%)
 	var pick_roll := float(abs(hash([ws, j, "nos_kind"])) % 100) / 100.0
 	var fill_frac := 0.25 + float(abs(hash([ws, j, "nos_amt"])) % 75) / 100.0
-	if pick_roll < 0.50:
+	if pick_roll < 0.28:
 		var nb := _create_nos_bottle_node(NOS_BOTTLE_CAP * fill_frac, 0.60)
 		nb.name = "NOS_World_%d_%d" % [j, abs(ws) % 997]
 		holder.add_child(nb)
 		nb.global_transform = spawn_xf
 		nb.reset_physics_interpolation()
-	elif pick_roll < 0.80:
+	elif pick_roll < 0.44:
 		var fc_path := "res://assets/items/pickupable/cans/fuelcan/benzineskanna.tscn"
 		if ResourceLoader.exists(fc_path):
 			var maker := load("res://addons/tld_items/tld_start_items.gd") as GDScript
@@ -7356,12 +8504,28 @@ func _maybe_spawn_nos_loot_in_building(bset: Node, building: Node3D, holder: Nod
 				var body: Variant = maker.call("make_prop", holder, raw, "NitrogenCan_%d" % j)
 				if body is Node and is_instance_valid(body):
 					(body as Node).set_meta(&"liquid", {"kind": "nitrogen", "amount": snappedf(20.0 * fill_frac, 0.5), "size": 20.0})
-	else:
+	elif pick_roll < 0.58:
 		var dd := _create_digital_dash_node()
 		dd.name = "DigitalDash_World_%d_%d" % [j, abs(ws) % 997]
 		holder.add_child(dd)
 		dd.global_transform = spawn_xf
 		dd.reset_physics_interpolation()
+	elif pick_roll < 0.80:
+		var lk_pool: Array[String] = ["spot_light", "bar_light", "circle_light", "light_bulb"]
+		var lk := lk_pool[abs(hash([ws, j, "light_pick"])) % lk_pool.size()]
+		var ml := _create_mod_light_node(lk)
+		ml.name = "ModLight_World_%d_%d" % [j, abs(ws) % 997]
+		holder.add_child(ml)
+		ml.global_transform = spawn_xf
+		ml.reset_physics_interpolation()
+	else:
+		var sk_pool: Array[String] = ["safe_small", "safe_medium", "safe_large", "safe_huge"]
+		var sk := sk_pool[abs(hash([ws, j, "safe_pick"])) % sk_pool.size()]
+		var sf := _create_mod_safe_node(sk)
+		sf.name = "ModSafe_World_%d_%d" % [j, abs(ws) % 997]
+		holder.add_child(sf)
+		sf.global_transform = spawn_xf
+		sf.reset_physics_interpolation()
 
 
 # ==================================================================
@@ -7435,18 +8599,32 @@ func _build_modded_items_page() -> Control:
 	_register_accent_label(ml_h)
 	left_col.add_child(ml_h)
 
+	var cards_scroll := ScrollContainer.new()
+	cards_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cards_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	cards_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	left_col.add_child(cards_scroll)
+
 	var m_cards_flow := HFlowContainer.new()
 	m_cards_flow.add_theme_constant_override("h_separation", 10)
 	m_cards_flow.add_theme_constant_override("v_separation", 10)
 	m_cards_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	m_cards_flow.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left_col.add_child(m_cards_flow)
+	cards_scroll.add_child(m_cards_flow)
 
 	var mod_grp := ButtonGroup.new()
 	for mdef: Array in [
 		["nos_bottle", "NOS Bottle\n(10 L Nitrous)", "Nitrous Oxide cylinder with 3D valve dial, G-attach, and Shift boost.", _make_nos_icon_tex()],
 		["nitrogen_can", "Nitrogen Can\n(20 L Refill)", "20 L Jerrycan pre-filled with liquid Nitrogen for pouring & refilling NOS bottles.", null],
 		["digital_dash", "Digital Dash\n(Live Screen)", "Attachable OLED telemetry cluster showing Speed, Gear, RPM, Fuel, Oil, Temp, Battery & NOS. Press E to turn ON/OFF!", _make_dash_icon_tex()],
+		["spot_light", "Spotlight\n(Stand)", "Mountable Spotlight on a stand. Press E for Color/Copy/Paste/Brightness, G to attach (uses interior-light battery when ON & attached).", _make_mod_light_icon_tex("spot_light")],
+		["bar_light", "Bar Light\n(Fluorescent)", "Long fluorescent bar light. Press E for Color/Copy/Paste/Brightness, G to attach (uses interior-light battery when ON & attached).", _make_mod_light_icon_tex("bar_light")],
+		["circle_light", "Circle Light\n(Compact)", "Small round light (~half car headlight size). Press E for Color/Copy/Paste/Brightness, G to attach.", _make_mod_light_icon_tex("circle_light")],
+		["light_bulb", "Light Bulb\n(Aesthetic)", "Classic glowing E27 light bulb. Press E for Color/Copy/Paste/Brightness, G to attach anywhere.", _make_mod_light_icon_tex("light_bulb")],
+		["safe_small", "Small Safe\n(Cashbox)", "Compact steel safe box. Press E/drag door to open, G to attach, interior physlock keeps items inside!", _make_mod_safe_icon_tex("safe_small")],
+		["safe_medium", "Medium Safe\n(Seat Size)", "Car-seat sized steel safe. Press E/drag door to open, G to attach, interior physlock secures items inside!", _make_mod_safe_icon_tex("safe_medium")],
+		["safe_large", "Large Safe\n(Trunk Size)", "Car-trunk sized armored vault. Press E/drag door to open, G to attach, interior physlock secures items inside!", _make_mod_safe_icon_tex("safe_large")],
+		["safe_huge", "Huge Safe\n(Hood Size)", "Car-hood sized cargo locker. Press E/drag door to open, G to attach, interior physlock keeps cargo locked!", _make_mod_safe_icon_tex("safe_huge")],
 	]:
 		var mk := str(mdef[0])
 		var mb := Button.new()
@@ -7613,6 +8791,7 @@ func _set_modded_items_enabled(on: bool, persist: bool) -> void:
 		_save_config()
 	_refresh_modded_items_tab()
 	_tick_digital_dashboards()
+	_tick_mod_lights()
 	if not _storage_spec.is_empty():
 		_configure_storage_ui(_storage_spec)
 	if persist:
@@ -7632,11 +8811,34 @@ func _select_mod_item(key: String) -> void:
 	var preview_n: Node3D = null
 	var max_l := 10.0
 	var needs_fluid := true
-	if key == "digital_dash":
+	if MOD_SAFE_DEFS.has(key):
+		var sdef: Array = MOD_SAFE_DEFS[key] as Array
+		_mod_sel_title.text = str(sdef[0])
+		_mod_sel_desc.text = str(sdef[5])
+		needs_fluid = false
+		preview_n = _create_mod_safe_node(key)
+		if preview_n != null:
+			var sl_p := preview_n.get_node_or_null(^"SafeLid")
+			if sl_p:
+				sl_p.process_mode = Node.PROCESS_MODE_DISABLED
+	elif MOD_LIGHT_DEFS.has(key):
+		var ldef: Array = MOD_LIGHT_DEFS[key] as Array
+		_mod_sel_title.text = str(ldef[0])
+		_mod_sel_desc.text = str(ldef[3])
+		needs_fluid = false
+		preview_n = _create_mod_light_node(key)
+		if preview_n != null:
+			preview_n.set_meta(&"tldmm_in_preview", true)
+			preview_n.set_meta(&"tldmm_light_want_on", true)
+			_refresh_mod_light(preview_n)
+	elif key == "digital_dash":
 		_mod_sel_title.text = "Digital Telemetry Dashboard"
-		_mod_sel_desc.text = "Hold & press G to mount anywhere on your dashboard or windshield. Press E on the screen button to turn ON/OFF — displays live Speed, Gear, RPM, Fuel, Oil, Temp, Battery & NOS (runs off car battery!)."
+		_mod_sel_desc.text = "Hold & press G to mount anywhere on your dashboard or windshield. Press E on the screen button to turn ON/OFF — displays live Speed, Gear, RPM, Fuel, Oil, Temp, Battery & NOS (requires vehicle battery + Ignition ON)."
 		needs_fluid = false
 		preview_n = _create_digital_dash_node()
+		if preview_n != null:
+			preview_n.set_meta(&"tldmm_in_preview", true)
+			_refresh_digital_dash(preview_n)
 	elif key == "nitrogen_can":
 		_mod_sel_title.text = "Nitrogen Jerrycan (20 L)"
 		_mod_sel_desc.text = "Pressurized Nitrogen jerrycan. Aim at a NOS bottle and hold Left Click to pour & refill it anywhere on the road!"
@@ -7674,7 +8876,7 @@ func _select_mod_item(key: String) -> void:
 				rb.linear_velocity = Vector3.ZERO
 				rb.angular_velocity = Vector3.ZERO
 				rb.sleeping = true
-			for grp: StringName in [&"saveable", &"tldmm_nos_bottle", &"tldmm_digital_dash", &"tld_attachable"]:
+			for grp: StringName in [&"saveable", &"tldmm_nos_bottle", &"tldmm_digital_dash", &"tldmm_mod_light", &"tldmm_mod_safe", &"tld_attachable"]:
 				if node_rb.is_in_group(grp):
 					node_rb.remove_from_group(grp)
 		var att_p := preview_n.get_node_or_null(^"Attachable")
@@ -7749,7 +8951,13 @@ func _spawn_selected_mod_item() -> void:
 	var amt := float(_mod_amt_spin.value)
 	for i in qty:
 		var spawned: Node3D = null
-		if _mod_sel_key == "digital_dash":
+		if MOD_SAFE_DEFS.has(_mod_sel_key):
+			spawned = t.call("spawn_thing", Callable(self, "_create_mod_safe_node").bind(_mod_sel_key)) as Node3D
+		elif MOD_LIGHT_DEFS.has(_mod_sel_key):
+			spawned = t.call("spawn_thing", Callable(self, "_create_mod_light_node").bind(_mod_sel_key)) as Node3D
+			if is_instance_valid(spawned):
+				_refresh_mod_light(spawned)
+		elif _mod_sel_key == "digital_dash":
 			spawned = t.call("spawn_thing", Callable(self, "_create_digital_dash_node")) as Node3D
 			if is_instance_valid(spawned):
 				_refresh_digital_dash(spawned)
@@ -7776,7 +8984,13 @@ func _spawn_selected_mod_item() -> void:
 			spawned.global_position += Vector3(0.0, 0.7 * i, 0.0)
 			if spawned is PhysicsBody3D or spawned.has_method("reset_physics_interpolation"):
 				spawned.reset_physics_interpolation()
-	if _mod_sel_key == "digital_dash":
+	if MOD_SAFE_DEFS.has(_mod_sel_key):
+		var sname := str((MOD_SAFE_DEFS[_mod_sel_key] as Array)[0])
+		_toast("Spawned %s%s ([E]/drag door to open · [G] Attach)" % [("%d × " % qty) if qty > 1 else "", sname])
+	elif MOD_LIGHT_DEFS.has(_mod_sel_key):
+		var lname := str((MOD_LIGHT_DEFS[_mod_sel_key] as Array)[0])
+		_toast("Spawned %s%s ([E] Color/Power · [G] Attach)" % [("%d × " % qty) if qty > 1 else "", lname])
+	elif _mod_sel_key == "digital_dash":
 		_toast("Spawned %sDigital Telemetry Dashboard (hold & press G to attach!)" % (("%d × " % qty) if qty > 1 else ""))
 	else:
 		_toast("Spawned %s%s (%.1f L Nitrogen)" % [
@@ -8040,10 +9254,14 @@ func _on_digital_dash_power_used(_by: Node, dash_id: int) -> void:
 	var dash := obj as Node
 	var want := not bool(dash.get_meta(&"tldmm_dash_want_on", true))
 	var v := _attached_vehicle_of_prop(dash)
-	if want and v != null and not _vehicle_has_electric_power(v):
-		dash.set_meta(&"tldmm_dash_want_on", false)
+	if want and not _vehicle_has_ignition_power(v):
 		_refresh_digital_dash(dash)
-		_toast("Digital Dash needs battery power! Mount/charge battery first.")
+		if v == null:
+			_toast("Attach Digital Dash [G] to a vehicle first!")
+		elif not _vehicle_has_electric_power(v):
+			_toast("Digital Dash needs a charged car battery!")
+		else:
+			_toast("Turn Ignition ON [I] to power the Digital Dash!")
 		return
 	dash.set_meta(&"tldmm_dash_want_on", want)
 	_refresh_digital_dash(dash)
@@ -8060,13 +9278,11 @@ func _refresh_digital_dash(dash: Node) -> void:
 	if not is_instance_valid(dash):
 		return
 	var want := bool(dash.get_meta(&"tldmm_dash_want_on", true))
+	var in_prev := bool(dash.get_meta(&"tldmm_in_preview", false))
 	var v := _attached_vehicle_of_prop(dash)
-	var has_pwr := true if v == null else _vehicle_has_electric_power(v)
+	var bat_pwr := true if in_prev else _vehicle_has_electric_power(v)
+	var has_pwr := true if in_prev else _vehicle_has_ignition_power(v)
 	var active := _modded_items_enabled and want and has_pwr
-	if not has_pwr and want and v != null:
-		# Auto switch off when battery is dead or missing
-		dash.set_meta(&"tldmm_dash_want_on", false)
-		active = false
 	dash.set_meta(&"tldmm_dash_active", active)
 
 	var l1 := dash.get_node_or_null(^"DashLine1") as Label3D
@@ -8082,9 +9298,18 @@ func _refresh_digital_dash(dash: Node) -> void:
 		sm.albedo_color = Color("#051724") if active else Color("#07090D")
 	if led and led.material_override is StandardMaterial3D:
 		var lm := led.material_override as StandardMaterial3D
-		lm.albedo_color = Color("#2CE6FF") if active else (Color("#E64A4A") if not has_pwr else Color("#404854"))
-		lm.emission = lm.albedo_color
-		lm.emission_energy_multiplier = 1.6 if (active or not has_pwr) else 0.2
+		if active:
+			lm.albedo_color = Color("#2CE6FF")
+			lm.emission = lm.albedo_color
+			lm.emission_energy_multiplier = 1.6
+		elif has_pwr:
+			lm.albedo_color = Color("#E64A4A")
+			lm.emission = lm.albedo_color
+			lm.emission_energy_multiplier = 0.45
+		else:
+			lm.albedo_color = Color("#1F242B")
+			lm.emission = Color.BLACK
+			lm.emission_energy_multiplier = 0.0
 
 	if l1 and l2 and l3:
 		l1.visible = active
@@ -8174,6 +9399,22 @@ func _register_custom_hud_icons() -> void:
 	made[-9001] = _make_nos_icon_tex()
 	keys["P:mod://digital_dash"] = -9002
 	made[-9002] = _make_dash_icon_tex()
+	keys["P:mod://spot_light"] = -9003
+	made[-9003] = _make_mod_light_icon_tex("spot_light")
+	keys["P:mod://bar_light"] = -9004
+	made[-9004] = _make_mod_light_icon_tex("bar_light")
+	keys["P:mod://circle_light"] = -9005
+	made[-9005] = _make_mod_light_icon_tex("circle_light")
+	keys["P:mod://light_bulb"] = -9006
+	made[-9006] = _make_mod_light_icon_tex("light_bulb")
+	keys["P:mod://safe_small"] = -9007
+	made[-9007] = _make_mod_safe_icon_tex("safe_small")
+	keys["P:mod://safe_medium"] = -9008
+	made[-9008] = _make_mod_safe_icon_tex("safe_medium")
+	keys["P:mod://safe_large"] = -9009
+	made[-9009] = _make_mod_safe_icon_tex("safe_large")
+	keys["P:mod://safe_huge"] = -9010
+	made[-9010] = _make_mod_safe_icon_tex("safe_huge")
 
 
 func _try_pickup_digital_dash_button(event: InputEvent) -> bool:
@@ -8192,7 +9433,7 @@ func _try_pickup_digital_dash_button(event: InputEvent) -> bool:
 		return false
 	var cur := t_v as Node
 	while cur != null:
-		if cur is RigidBody3D and cur.is_in_group(&"tldmm_digital_dash"):
+		if cur is RigidBody3D and (cur.is_in_group(&"tldmm_digital_dash") or cur.is_in_group(&"tldmm_mod_safe")):
 			it.call("pick_up", cur)
 			return true
 		if cur is RigidBody3D:
@@ -8242,6 +9483,87 @@ func _opening_for_ray_hit(hit: Dictionary) -> Node3D:
 	return null
 
 
+func _attach_surface_extent(body: RigidBody3D, world_basis: Basis, into_dir: Vector3) -> float:
+	if not is_instance_valid(body):
+		return 0.01
+	var d_len := into_dir.length()
+	if d_len < 0.0001:
+		return 0.01
+	var d_world := into_dir / d_len
+	var found := false
+	var max_ext := 0.0
+	for ch in body.get_children():
+		if not (ch is CollisionShape3D):
+			continue
+		var cs := ch as CollisionShape3D
+		if cs.shape == null or cs.disabled:
+			continue
+		var shp := cs.shape
+		var b_shp := (world_basis * cs.transform.basis).orthonormalized()
+		var d_loc := b_shp.inverse() * d_world
+		if d_loc.length() > 0.0001:
+			d_loc = d_loc.normalized()
+		var c_off := (world_basis * cs.transform.origin).dot(d_world)
+		var r_proj := 0.0
+		if shp is BoxShape3D:
+			var h := (shp as BoxShape3D).size * 0.5
+			r_proj = absf(d_loc.x) * h.x + absf(d_loc.y) * h.y + absf(d_loc.z) * h.z
+		elif shp is SphereShape3D:
+			r_proj = (shp as SphereShape3D).radius
+		elif shp is CylinderShape3D:
+			var cy := shp as CylinderShape3D
+			r_proj = absf(d_loc.y) * cy.height * 0.5 + Vector2(d_loc.x, d_loc.z).length() * cy.radius
+		elif shp is CapsuleShape3D:
+			var cp := shp as CapsuleShape3D
+			r_proj = cp.radius + absf(d_loc.y) * maxf(cp.height * 0.5 - cp.radius, 0.0)
+		else:
+			var dbg := shp.get_debug_mesh()
+			if dbg != null:
+				var bb := dbg.get_aabb()
+				var h := bb.size * 0.5
+				c_off += (b_shp * bb.get_center()).dot(d_world)
+				r_proj = absf(d_loc.x) * h.x + absf(d_loc.y) * h.y + absf(d_loc.z) * h.z
+		max_ext = max_ext if found and (c_off + r_proj) < max_ext else (c_off + r_proj)
+		found = true
+	if not found:
+		for m in body.find_children("*", "MeshInstance3D", true, false):
+			var mi := m as MeshInstance3D
+			if mi.mesh == null or mi.has_meta(&"cond_preview"):
+				continue
+			var rel := Transform3D.IDENTITY
+			var cur: Node = mi
+			while cur != null and cur != body:
+				if cur is Node3D:
+					rel = (cur as Node3D).transform * rel
+				cur = cur.get_parent()
+			var bb := mi.mesh.get_aabb()
+			var b_m := (world_basis * rel.basis).orthonormalized()
+			var d_loc := b_m.inverse() * d_world
+			if d_loc.length() > 0.0001:
+				d_loc = d_loc.normalized()
+			var h := bb.size * 0.5
+			var ext := (world_basis * (rel * bb.get_center())).dot(d_world) + absf(d_loc.x) * h.x + absf(d_loc.y) * h.y + absf(d_loc.z) * h.z
+			max_ext = max_ext if found and ext < max_ext else ext
+			found = true
+	return maxf(max_ext, 0.005)
+
+
+func _attach_anchor_for_hit(hit: Dictionary) -> Array:
+	var op := _opening_for_ray_hit(hit)
+	if op != null:
+		return [op, true]
+	var col_v: Variant = hit.get("collider")
+	for v in get_tree().get_nodes_in_group(&"vehicle"):
+		if is_instance_valid(v) and (v == col_v or ("ghost" in v and v.get("ghost") == col_v) or ("cargo" in v and v.get("cargo") == col_v)):
+			return [v as Node3D, false]
+	var cur := col_v as Node if col_v is Node else null
+	while cur != null:
+		if cur is RigidBody3D or cur is AnimatableBody3D:
+			return [cur as Node3D, false]
+		cur = cur.get_parent()
+	return [col_v as Node3D if col_v is Node3D else null, false]
+
+
 func _try_attach_to_opening_on_grab(event: InputEvent) -> bool:
 	if not event.is_action_pressed(&"tld_grab", false):
 		return false
@@ -8257,6 +9579,8 @@ func _try_attach_to_opening_on_grab(event: InputEvent) -> bool:
 	if not (hv is RigidBody3D) or not is_instance_valid(hv as Object):
 		return false
 	var held := hv as RigidBody3D
+	if _attach_any and held.get_node_or_null(^"Attachable") == null:
+		_tick_universal_attach()
 	var att := held.get_node_or_null(^"Attachable")
 	if att == null:
 		return false
@@ -8278,17 +9602,16 @@ func _try_attach_to_opening_on_grab(event: InputEvent) -> bool:
 	var hit: Dictionary = world_3d.direct_space_state.intersect_ray(q)
 	if hit.is_empty():
 		return false
-	var opening := _opening_for_ray_hit(hit)
-	if opening == null:
+	var anc_info := _attach_anchor_for_hit(hit)
+	var anchor := anc_info[0] as Node3D
+	var is_opening := bool(anc_info[1])
+	if anchor == null:
 		return false
 	var scene := get_tree().current_scene
 	if scene == null:
 		return false
 	var normal: Vector3 = hit.get("normal", Vector3.UP) as Vector3
 	var n_norm := normal.normalized() if normal.length() > 0.001 else Vector3.UP
-	var off_v: Variant = att.get("OFFSET_BACK")
-	var offset_back := float(off_v) if off_v != null else 0.02
-	var at_pos: Vector3 = (hit.get("position", Vector3.ZERO) as Vector3) + n_norm * offset_back
 	var b := held.global_basis.orthonormalized()
 	if bool(att.get("sits")) and normal.length() > 0.001:
 		var up := n_norm
@@ -8299,18 +9622,31 @@ func _try_attach_to_opening_on_grab(event: InputEvent) -> bool:
 		b = Basis(up.cross(fwd).normalized(), up, fwd).orthonormalized()
 		if att.has_method("_underside"):
 			att.set("hang_at", att.call("_underside"))
-	var path := str(scene.get_path_to(opening))
-	var local_pos := opening.to_local(at_pos)
+	var hang_v: Variant = att.get("hang_at")
+	var hang := hang_v as Vector3 if hang_v is Vector3 else Vector3.ZERO
+	var back_ext := _attach_surface_extent(held, b, -n_norm)
+	var surface_gap := 0.004
+	var pivot_offset := maxf(surface_gap + back_ext + (b * hang).dot(n_norm), surface_gap)
+	var hit_pos := hit.get("position", Vector3.ZERO) as Vector3
+	var at_pos := hit_pos + n_norm * pivot_offset
 	it.call("drop")
-	att.call("_attach", path, local_pos, b)
-	if att.has_method("_online") and bool(att.call("_online")):
-		att.rpc(&"_attach_remote", path, local_pos, b)
+	if is_opening:
+		var path := str(scene.get_path_to(anchor))
+		var local_pos := anchor.to_local(at_pos)
+		att.call("_attach", path, local_pos, b)
+		if att.has_method("_online") and bool(att.call("_online")):
+			att.rpc(&"_attach_remote", path, local_pos, b)
+	else:
+		var off_v: Variant = att.get("OFFSET_BACK")
+		var van_off := float(off_v) if off_v != null else 0.005
+		att.call("attach_to", anchor, at_pos - n_norm * van_off, n_norm)
 	_sync_attached_bodies(true)
 	return true
 
 
 func _on_physics_attach_sync() -> void:
 	_sync_attached_bodies(false)
+	_tick_safe_cargo(get_physics_process_delta_time())
 
 
 func _exact_attach_target_xf(tgt: Node3D, interpolated: bool) -> Transform3D:
@@ -8378,6 +9714,2664 @@ func _sync_attached_bodies(interpolated: bool) -> void:
 		var tb := tgt_xf.basis.orthonormalized() * lb
 		var at := tgt_xf * pt
 		body.global_transform = Transform3D(tb, at - tb * hang)
+
+
+# ==================================================================
+# MODDED ITEMS: 4 CUSTOM ATTACHABLE & COLORABLE VEHICLE LIGHTS
+# ==================================================================
+
+func _make_mod_light_icon_tex(kind: String) -> Texture2D:
+	if _light_icon_cache.has(kind):
+		return _light_icon_cache[kind] as Texture2D
+	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	if kind == "spot_light":
+		# Tripod stand + large glowing spotlight head
+		for y in range(44, 56):
+			for x in range(18, 46):
+				if y >= 50 or (x >= 29 and x <= 35):
+					img.set_pixel(x, y, Color("#2E3440"))
+		for y in range(10, 44):
+			for x in range(14, 50):
+				var d := Vector2(x - 32, y - 26).length()
+				if d <= 15.0:
+					img.set_pixel(x, y, Color("#FFF7D6") if d <= 10.5 else Color("#525B6B"))
+	elif kind == "bar_light":
+		# Long glowing fluorescent bar fixture
+		for y in range(22, 42):
+			for x in range(5, 59):
+				var rim := (x <= 9 or x >= 54 or y <= 25 or y >= 38)
+				img.set_pixel(x, y, Color("#272D38") if rim else Color("#DDF7FF"))
+	elif kind == "circle_light":
+		# Compact round auxiliary pod (~half headlight size)
+		for y in range(14, 50):
+			for x in range(14, 50):
+				var d := Vector2(x - 32, y - 32).length()
+				if d <= 11.5:
+					img.set_pixel(x, y, Color("#FFECC4") if d <= 8.0 else Color("#B8C2D0"))
+	else:
+		# Classic E27 light bulb
+		for y in range(10, 42):
+			for x in range(18, 46):
+				var d := Vector2(x - 32, y - 24).length()
+				if d <= 12.0 or (y >= 28 and y <= 40 and x >= 25 and x <= 39):
+					img.set_pixel(x, y, Color("#FFE58F"))
+		for y in range(40, 54):
+			for x in range(26, 38):
+				img.set_pixel(x, y, Color("#C99E38") if y % 3 != 0 else Color("#8F6E20"))
+	var tex := ImageTexture.create_from_image(img)
+	_light_icon_cache[kind] = tex
+	return tex
+
+
+func _create_mod_light_node(kind: String = "spot_light") -> RigidBody3D:
+	if not MOD_LIGHT_DEFS.has(kind):
+		kind = "spot_light"
+	var ldef: Array = MOD_LIGHT_DEFS[kind] as Array
+	var label_name := str(ldef[0])
+	var def_col := ldef[2] as Color
+
+	var lay_scr: Variant = load("res://addons/alapok_core/layers.gd")
+	var p_layer: int = (int(lay_scr.get("PROPS")) | int(lay_scr.get("INTERACT"))) if lay_scr else (2 | 8)
+	var p_mask: int = (int(lay_scr.get("WORLD")) | int(lay_scr.get("PROPS")) | int(lay_scr.get("CHARACTERS")) | int(lay_scr.get("VEHICLES"))) if lay_scr else (1 | 2 | 4 | 16)
+
+	var body := RigidBody3D.new()
+	body.name = "ModLight_%s_%d" % [kind, Time.get_ticks_usec()]
+	body.mass = 1.2 if kind != "light_bulb" else 0.35
+	body.continuous_cd = true
+	body.collision_layer = p_layer
+	body.collision_mask = p_mask
+	body.set_meta(&"loose_layers", [p_layer, p_mask])
+	body.set_meta(&"tld_made", ["mod://" + kind, label_name])
+	body.set_meta(&"display_name", label_name)
+	body.set_meta(&"tldmm_light_kind", kind)
+	body.set_meta(&"tldmm_light_want_on", false)
+	body.set_meta(&"tldmm_light_active", false)
+	body.set_meta(&"tldmm_light_color", def_col)
+	body.set_meta(&"tldmm_light_brightness", 1.0)
+	body.add_to_group(&"saveable")
+	body.add_to_group(&"tldmm_mod_light")
+
+	var m_dark := StandardMaterial3D.new()
+	m_dark.albedo_color = Color("#1B1F27")
+	m_dark.metallic = 0.55
+	m_dark.roughness = 0.38
+
+	var m_chrome := StandardMaterial3D.new()
+	m_chrome.albedo_color = Color("#D6DCE6")
+	m_chrome.metallic = 0.88
+	m_chrome.roughness = 0.20
+
+	var m_brass := StandardMaterial3D.new()
+	m_brass.albedo_color = Color("#C99E38")
+	m_brass.metallic = 0.82
+	m_brass.roughness = 0.26
+
+	var m_emit := StandardMaterial3D.new()
+	m_emit.albedo_color = Color("#454D59")
+	m_emit.roughness = 0.18
+	m_emit.metallic = 0.05
+
+	if kind == "spot_light":
+		# Colliders covering stand base + housing
+		var cs_base := CollisionShape3D.new()
+		var b_base := BoxShape3D.new()
+		b_base.size = Vector3(0.17, 0.03, 0.17)
+		cs_base.shape = b_base
+		cs_base.position = Vector3(0.0, -0.15, 0.0)
+		body.add_child(cs_base)
+
+		var cs_head := CollisionShape3D.new()
+		var b_head := BoxShape3D.new()
+		b_head.size = Vector3(0.17, 0.18, 0.15)
+		cs_head.shape = b_head
+		cs_head.position = Vector3(0.0, 0.02, 0.0)
+		body.add_child(cs_head)
+
+		# Heavy stand base + leg/neck + U-yoke
+		var base_pl := MeshInstance3D.new()
+		var bpm := CylinderMesh.new()
+		bpm.top_radius = 0.082
+		bpm.bottom_radius = 0.088
+		bpm.height = 0.016
+		base_pl.mesh = bpm
+		base_pl.material_override = m_dark
+		base_pl.position = Vector3(0.0, -0.156, 0.0)
+		body.add_child(base_pl)
+
+		var stem := MeshInstance3D.new()
+		var stm := CylinderMesh.new()
+		stm.top_radius = 0.013
+		stm.bottom_radius = 0.018
+		stm.height = 0.11
+		stem.mesh = stm
+		stem.material_override = m_chrome
+		stem.position = Vector3(0.0, -0.095, 0.0)
+		body.add_child(stem)
+
+		var yoke_bot := MeshInstance3D.new()
+		var ybm := BoxMesh.new()
+		ybm.size = Vector3(0.185, 0.014, 0.024)
+		yoke_bot.mesh = ybm
+		yoke_bot.material_override = m_dark
+		yoke_bot.position = Vector3(0.0, -0.048, 0.0)
+		body.add_child(yoke_bot)
+
+		for sx: float in [-0.086, 0.086]:
+			var arm := MeshInstance3D.new()
+			var am := BoxMesh.new()
+			am.size = Vector3(0.013, 0.075, 0.024)
+			arm.mesh = am
+			arm.material_override = m_dark
+			arm.position = Vector3(sx, -0.012, 0.0)
+			body.add_child(arm)
+
+		# Deep spotlight can + chrome rim + front emitter lens
+		var can := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.top_radius = 0.076
+		cm.bottom_radius = 0.062
+		cm.height = 0.13
+		can.mesh = cm
+		can.material_override = m_dark
+		can.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		can.position = Vector3(0.0, 0.02, 0.0)
+		body.add_child(can)
+
+		var rim := MeshInstance3D.new()
+		var rm := CylinderMesh.new()
+		rm.top_radius = 0.080
+		rm.bottom_radius = 0.078
+		rm.height = 0.014
+		rim.mesh = rm
+		rim.material_override = m_chrome
+		rim.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		rim.position = Vector3(0.0, 0.02, -0.063)
+		body.add_child(rim)
+
+		var lens := MeshInstance3D.new()
+		lens.name = "EmitterMesh"
+		var lm := CylinderMesh.new()
+		lm.top_radius = 0.070
+		lm.bottom_radius = 0.070
+		lm.height = 0.006
+		lens.mesh = lm
+		lens.material_override = m_emit
+		lens.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		lens.position = Vector3(0.0, 0.02, -0.069)
+		body.add_child(lens)
+
+		var sl := SpotLight3D.new()
+		sl.name = "MainLight"
+		sl.position = Vector3(0.0, 0.02, -0.076)
+		sl.spot_range = 34.0
+		sl.spot_angle = 36.0
+		sl.spot_attenuation = 1.05
+		sl.light_specular = 0.5
+		sl.visible = false
+		body.add_child(sl)
+
+	elif kind == "bar_light":
+		var cs := CollisionShape3D.new()
+		var bs := BoxShape3D.new()
+		bs.size = Vector3(0.74, 0.065, 0.085)
+		cs.shape = bs
+		body.add_child(cs)
+
+		var trough := MeshInstance3D.new()
+		var tm := BoxMesh.new()
+		tm.size = Vector3(0.74, 0.048, 0.046)
+		trough.mesh = tm
+		trough.material_override = m_dark
+		trough.position = Vector3(0.0, 0.0, 0.012)
+		body.add_child(trough)
+
+		for ex: float in [-0.362, 0.362]:
+			var cap := MeshInstance3D.new()
+			var ecm := BoxMesh.new()
+			ecm.size = Vector3(0.020, 0.056, 0.068)
+			cap.mesh = ecm
+			cap.material_override = m_dark
+			cap.position = Vector3(ex, 0.0, -0.002)
+			body.add_child(cap)
+
+		var tube := MeshInstance3D.new()
+		tube.name = "EmitterMesh"
+		var tum := CylinderMesh.new()
+		tum.top_radius = 0.018
+		tum.bottom_radius = 0.018
+		tum.height = 0.70
+		tube.mesh = tum
+		tube.material_override = m_emit
+		tube.rotation_degrees = Vector3(0.0, 0.0, 90.0)
+		tube.position = Vector3(0.0, 0.0, -0.017)
+		body.add_child(tube)
+
+		var bl := SpotLight3D.new()
+		bl.name = "MainLight"
+		bl.position = Vector3(0.0, 0.0, -0.040)
+		bl.spot_range = 24.0
+		bl.spot_angle = 78.0
+		bl.spot_attenuation = 1.15
+		bl.light_specular = 0.45
+		bl.visible = false
+		body.add_child(bl)
+
+		var fill := OmniLight3D.new()
+		fill.name = "FillLight"
+		fill.position = Vector3(0.0, 0.0, -0.055)
+		fill.omni_range = 9.0
+		fill.omni_attenuation = 1.3
+		fill.visible = false
+		body.add_child(fill)
+
+	elif kind == "circle_light":
+		# Half car-headlight size (~0.084m diameter = 0.042m radius)
+		var cs := CollisionShape3D.new()
+		var bs := BoxShape3D.new()
+		bs.size = Vector3(0.092, 0.102, 0.060)
+		cs.shape = bs
+		body.add_child(cs)
+
+		var pod := MeshInstance3D.new()
+		var pm := CylinderMesh.new()
+		pm.top_radius = 0.042
+		pm.bottom_radius = 0.036
+		pm.height = 0.046
+		pod.mesh = pm
+		pod.material_override = m_dark
+		pod.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		body.add_child(pod)
+
+		var rim := MeshInstance3D.new()
+		var rm := CylinderMesh.new()
+		rm.top_radius = 0.044
+		rm.bottom_radius = 0.043
+		rm.height = 0.008
+		rim.mesh = rm
+		rim.material_override = m_chrome
+		rim.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		rim.position = Vector3(0.0, 0.0, -0.021)
+		body.add_child(rim)
+
+		var peg := MeshInstance3D.new()
+		var pgm := CylinderMesh.new()
+		pgm.top_radius = 0.007
+		pgm.bottom_radius = 0.009
+		pgm.height = 0.018
+		peg.mesh = pgm
+		peg.material_override = m_chrome
+		peg.position = Vector3(0.0, -0.046, 0.0)
+		body.add_child(peg)
+
+		var lens := MeshInstance3D.new()
+		lens.name = "EmitterMesh"
+		var lm := CylinderMesh.new()
+		lm.top_radius = 0.038
+		lm.bottom_radius = 0.038
+		lm.height = 0.005
+		lens.mesh = lm
+		lens.material_override = m_emit
+		lens.rotation_degrees = Vector3(-90.0, 0.0, 0.0)
+		lens.position = Vector3(0.0, 0.0, -0.025)
+		body.add_child(lens)
+
+		var cl := SpotLight3D.new()
+		cl.name = "MainLight"
+		cl.position = Vector3(0.0, 0.0, -0.032)
+		cl.spot_range = 26.0
+		cl.spot_angle = 40.0
+		cl.spot_attenuation = 1.1
+		cl.light_specular = 0.45
+		cl.visible = false
+		body.add_child(cl)
+
+	else:
+		# Classic E27 light bulb
+		var cs := CollisionShape3D.new()
+		var cys := CylinderShape3D.new()
+		cys.radius = 0.044
+		cys.height = 0.132
+		cs.shape = cys
+		cs.position = Vector3(0.0, -0.005, 0.0)
+		body.add_child(cs)
+
+		var screw := MeshInstance3D.new()
+		var sm := CylinderMesh.new()
+		sm.top_radius = 0.016
+		sm.bottom_radius = 0.015
+		sm.height = 0.034
+		screw.mesh = sm
+		screw.material_override = m_brass
+		screw.position = Vector3(0.0, -0.052, 0.0)
+		body.add_child(screw)
+
+		var neck := MeshInstance3D.new()
+		var nm := CylinderMesh.new()
+		nm.top_radius = 0.024
+		nm.bottom_radius = 0.017
+		nm.height = 0.024
+		neck.mesh = nm
+		neck.material_override = m_chrome
+		neck.position = Vector3(0.0, -0.024, 0.0)
+		body.add_child(neck)
+
+		var globe := MeshInstance3D.new()
+		globe.name = "EmitterMesh"
+		var gm := SphereMesh.new()
+		gm.radius = 0.039
+		gm.height = 0.082
+		globe.mesh = gm
+		m_emit.albedo_color = Color(0.92, 0.90, 0.84, 0.95)
+		globe.material_override = m_emit
+		globe.position = Vector3(0.0, 0.014, 0.0)
+		body.add_child(globe)
+
+		var ol := OmniLight3D.new()
+		ol.name = "MainLight"
+		ol.position = Vector3(0.0, 0.014, 0.0)
+		ol.omni_range = 12.0
+		ol.omni_attenuation = 1.25
+		ol.light_specular = 0.45
+		ol.visible = false
+		body.add_child(ol)
+
+	var att_scr: Variant = load(ATTACHABLE_SCRIPT)
+	if att_scr is Script:
+		var att: Node = (att_scr as Script).new() as Node
+		if att != null:
+			att.set("rigid", true)
+			att.set("sits", false)
+			body.add_child(att)
+
+	var usable_scr: Variant = load("res://addons/alapok_character/usable.gd")
+	if usable_scr is Script:
+		var usable: Node = (usable_scr as Script).new() as Node
+		if usable != null:
+			usable.set("saveable", false)
+			usable.set("cooldown", 0.2)
+			usable.set("mode", 0)
+			usable.set_meta(&"pick_up_parent", true)
+			usable.connect(&"used", Callable(self, "_on_mod_light_used").bind(body.get_instance_id()))
+			body.add_child(usable)
+
+	_refresh_mod_light(body)
+	return body
+
+
+func _on_mod_light_used(_by: Node, light_id: int) -> void:
+	var obj := instance_from_id(light_id)
+	if obj is Node and is_instance_valid(obj as Object):
+		_open_light_modal(obj as Node)
+
+
+func _tick_mod_lights() -> void:
+	for ml in get_tree().get_nodes_in_group(&"tldmm_mod_light"):
+		if is_instance_valid(ml):
+			_refresh_mod_light(ml)
+
+
+func _set_mod_light_power(light: Node, want_on: bool) -> void:
+	if not is_instance_valid(light):
+		return
+	var v := _attached_vehicle_of_prop(light)
+	if want_on and not _vehicle_has_ignition_power(v):
+		light.set_meta(&"tldmm_light_want_on", false)
+		_refresh_mod_light(light)
+		if v == null:
+			_toast("Attach light [G] to a vehicle with a battery & Ignition ON!")
+		elif not _vehicle_has_electric_power(v):
+			_toast("Light needs car battery power! Mount/charge battery first.")
+		else:
+			_toast("Turn car Ignition ON [I] to power attached lights!")
+		return
+	light.set_meta(&"tldmm_light_want_on", want_on)
+	_refresh_mod_light(light)
+
+
+func _set_mod_light_color(light: Node, col: Color) -> void:
+	if not is_instance_valid(light):
+		return
+	light.set_meta(&"tldmm_light_color", col)
+	_refresh_mod_light(light)
+
+
+func _set_mod_light_brightness(light: Node, bright: float) -> void:
+	if not is_instance_valid(light):
+		return
+	light.set_meta(&"tldmm_light_brightness", clampf(bright, 0.10, 3.00))
+	_refresh_mod_light(light)
+
+
+func _refresh_mod_light(light: Node) -> void:
+	if not is_instance_valid(light):
+		return
+	var kind := str(light.get_meta(&"tldmm_light_kind", "spot_light"))
+	var ldef: Array = MOD_LIGHT_DEFS.get(kind, MOD_LIGHT_DEFS["spot_light"]) as Array
+	var label_name := str(ldef[0])
+	var base_energy := float(ldef[1])
+	var def_col := ldef[2] as Color
+
+	var want := bool(light.get_meta(&"tldmm_light_want_on", false))
+	var in_prev := bool(light.get_meta(&"tldmm_in_preview", false))
+	var col_v: Variant = light.get_meta(&"tldmm_light_color", def_col)
+	var col: Color = col_v as Color if col_v is Color else def_col
+	var bright := clampf(float(light.get_meta(&"tldmm_light_brightness", 1.0)), 0.10, 3.00)
+
+	var v := _attached_vehicle_of_prop(light)
+	var bat_pwr := true if in_prev else _vehicle_has_electric_power(v)
+	var has_pwr := true if in_prev else _vehicle_has_ignition_power(v)
+	var active := _modded_items_enabled and want and has_pwr
+	if not in_prev and want and not bat_pwr:
+		light.set_meta(&"tldmm_light_want_on", false)
+		active = false
+	light.set_meta(&"tldmm_light_active", active)
+
+	var main_l := light.get_node_or_null(^"MainLight") as Light3D
+	if main_l:
+		main_l.visible = active
+		main_l.light_color = col
+		main_l.light_energy = base_energy * bright
+
+	var fill_l := light.get_node_or_null(^"FillLight") as Light3D
+	if fill_l:
+		fill_l.visible = active
+		fill_l.light_color = col
+		fill_l.light_energy = 1.15 * bright
+
+	var emit_m := light.get_node_or_null(^"EmitterMesh") as MeshInstance3D
+	if emit_m and emit_m.material_override is StandardMaterial3D:
+		var mat := emit_m.material_override as StandardMaterial3D
+		mat.emission_enabled = active
+		mat.emission = col
+		mat.emission_energy_multiplier = 2.4 * clampf(bright, 0.25, 3.00) if active else 0.0
+		if active:
+			mat.albedo_color = col.lightened(0.35)
+		else:
+			mat.albedo_color = Color(0.88, 0.88, 0.84, 0.95) if kind == "light_bulb" else Color("#454D59")
+
+	var u := light.get_node_or_null(^"Usable")
+	if u:
+		var st_s := "ON" if active else ("NO BATTERY" if not has_pwr else "OFF")
+		u.set("text", "%s (%s) — [E] Color & Power  ·  [F] Pick up  ·  [G] Attach" % [label_name, st_s])
+
+
+func _build_light_modal() -> void:
+	_light_modal = Control.new()
+	_light_modal.name = "ModLightControlModal"
+	_light_modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_light_modal.mouse_filter = Control.MOUSE_FILTER_STOP
+	_light_modal.visible = false
+	add_child(_light_modal)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.46)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP
+	dim.gui_input.connect(func(e: InputEvent) -> void:
+		if e is InputEventMouseButton and (e as InputEventMouseButton).pressed and (e as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+			_close_light_modal())
+	_light_modal.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_light_modal.add_child(center)
+
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(450, 470)
+	_register_accent_sub_panel(panel)
+	center.add_child(panel)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 8)
+	panel.add_child(col)
+
+	_light_modal_title = Label.new()
+	_light_modal_title.text = "LIGHT CONTROLS"
+	_light_modal_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_light_modal_title.add_theme_font_size_override("font_size", 18)
+	_register_accent_label(_light_modal_title)
+	col.add_child(_light_modal_title)
+
+	_light_modal_status = Label.new()
+	_light_modal_status.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_light_modal_status.modulate = Color(1, 1, 1, 0.72)
+	_light_modal_status.add_theme_font_size_override("font_size", 12)
+	col.add_child(_light_modal_status)
+
+	_light_power_btn = Button.new()
+	_light_power_btn.custom_minimum_size.y = 38
+	_light_power_btn.pressed.connect(func() -> void:
+		var obj := instance_from_id(_light_target_id)
+		if obj is Node and is_instance_valid(obj as Object):
+			var l := obj as Node
+			_set_mod_light_power(l, not bool(l.get_meta(&"tldmm_light_want_on", false)))
+			_sync_light_modal_from_node(l))
+	col.add_child(_light_power_btn)
+
+	# Color swatch + Hex input + Copy/Paste values
+	var hex_row := HBoxContainer.new()
+	hex_row.add_theme_constant_override("separation", 6)
+	col.add_child(hex_row)
+
+	var sw_panel := PanelContainer.new()
+	sw_panel.custom_minimum_size = Vector2(36, 30)
+	hex_row.add_child(sw_panel)
+	_light_swatch_rect = ColorRect.new()
+	_light_swatch_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	sw_panel.add_child(_light_swatch_rect)
+
+	_light_hex_edit = LineEdit.new()
+	_light_hex_edit.placeholder_text = "#FFF4D6"
+	_light_hex_edit.custom_minimum_size.x = 100
+	_light_hex_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_light_hex_edit.text_submitted.connect(func(txt: String) -> void:
+		var c_str := txt.strip_edges()
+		if not c_str.begins_with("#"):
+			c_str = "#" + c_str
+		if c_str.is_valid_html_color():
+			_apply_light_modal_color(Color.html(c_str)))
+	hex_row.add_child(_light_hex_edit)
+
+	var cp_btn := Button.new()
+	cp_btn.text = "Copy Values"
+	cp_btn.tooltip_text = "Copy Color + Brightness to clipboard"
+	cp_btn.pressed.connect(_copy_light_modal_values)
+	hex_row.add_child(cp_btn)
+
+	var pa_btn := Button.new()
+	pa_btn.text = "Paste Values"
+	pa_btn.tooltip_text = "Paste Color (+ Brightness if included) from clipboard"
+	pa_btn.pressed.connect(_paste_light_modal_values)
+	hex_row.add_child(pa_btn)
+
+	# RGB Sliders
+	_light_rgb_sliders.clear()
+	_light_rgb_vals.clear()
+	for idx: int in 3:
+		var cname: String = ["Red (R)", "Green (G)", "Blue (B)"][idx]
+		var r_row := HBoxContainer.new()
+		r_row.add_theme_constant_override("separation", 6)
+		col.add_child(r_row)
+		var cl := Label.new()
+		cl.text = cname
+		cl.custom_minimum_size.x = 76
+		r_row.add_child(cl)
+		var sl := HSlider.new()
+		sl.min_value = 0.0
+		sl.max_value = 255.0
+		sl.step = 1.0
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		sl.value_changed.connect(func(_v: float) -> void:
+			if _light_ui_syncing:
+				return
+			_apply_light_modal_color(Color8(
+				roundi(_light_rgb_sliders[0].value),
+				roundi(_light_rgb_sliders[1].value),
+				roundi(_light_rgb_sliders[2].value))))
+		r_row.add_child(sl)
+		var vl := Label.new()
+		vl.custom_minimum_size.x = 34
+		vl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		r_row.add_child(vl)
+		_light_rgb_sliders.append(sl)
+		_light_rgb_vals.append(vl)
+
+	# Quick Preset Swatches
+	var sw_flow := HFlowContainer.new()
+	sw_flow.add_theme_constant_override("h_separation", 6)
+	sw_flow.add_theme_constant_override("v_separation", 6)
+	col.add_child(sw_flow)
+	for sw_c: Color in LIGHT_SWATCHES:
+		var sb := Button.new()
+		sb.custom_minimum_size = Vector2(44, 24)
+		sb.text = ""
+		var st := StyleBoxFlat.new()
+		st.bg_color = sw_c
+		st.set_corner_radius_all(4)
+		st.set_border_width_all(1)
+		st.border_color = Color(1, 1, 1, 0.35)
+		sb.add_theme_stylebox_override("normal", st)
+		sb.add_theme_stylebox_override("hover", st)
+		sb.add_theme_stylebox_override("pressed", st)
+		sb.pressed.connect(func() -> void:
+			_apply_light_modal_color(sw_c))
+		sw_flow.add_child(sb)
+
+	# Brightness slider (does not affect battery drain)
+	var br_row := HBoxContainer.new()
+	br_row.add_theme_constant_override("separation", 6)
+	col.add_child(br_row)
+	var bl := Label.new()
+	bl.text = "Brightness"
+	bl.custom_minimum_size.x = 76
+	br_row.add_child(bl)
+	_light_bright_slider = HSlider.new()
+	_light_bright_slider.min_value = 10.0
+	_light_bright_slider.max_value = 300.0
+	_light_bright_slider.step = 5.0
+	_light_bright_slider.value = 100.0
+	_light_bright_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_light_bright_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_light_bright_slider.value_changed.connect(func(val: float) -> void:
+		if _light_ui_syncing:
+			return
+		_apply_light_modal_brightness(val / 100.0))
+	br_row.add_child(_light_bright_slider)
+	_light_bright_lbl = Label.new()
+	_light_bright_lbl.text = "100%"
+	_light_bright_lbl.custom_minimum_size.x = 46
+	_light_bright_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	br_row.add_child(_light_bright_lbl)
+
+	var note := Label.new()
+	note.text = "Attach to a vehicle with [G] to run on car battery (uses same power as interior light; Brightness doesn't increase drain)."
+	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.modulate = Color(1, 1, 1, 0.60)
+	note.add_theme_font_size_override("font_size", 11)
+	col.add_child(note)
+
+	var done := Button.new()
+	done.text = "Done  (Esc)"
+	done.custom_minimum_size.y = 34
+	done.pressed.connect(_close_light_modal)
+	col.add_child(done)
+
+
+func _open_light_modal(light: Node) -> void:
+	if not is_instance_valid(light) or not is_instance_valid(_light_modal):
+		return
+	if _open:
+		close()
+	_light_target_id = light.get_instance_id()
+	_sync_light_modal_from_node(light)
+	_light_modal.visible = true
+	var c := _core()
+	if c:
+		if c.has_method("request_free_mouse"):
+			c.call("request_free_mouse", LIGHT_MODAL_TOKEN)
+		if c.has_method("block_look"):
+			c.call("block_look", LIGHT_MODAL_TOKEN, true)
+		if c.has_method("block_moving"):
+			c.call("block_moving", LIGHT_MODAL_TOKEN, true)
+
+
+func _close_light_modal() -> void:
+	if is_instance_valid(_light_modal) and _light_modal.visible:
+		var f := get_viewport().gui_get_focus_owner()
+		if f and _light_modal.is_ancestor_of(f):
+			f.release_focus()
+		_light_modal.visible = false
+		var c := _core()
+		if c:
+			if c.has_method("release_free_mouse"):
+				c.call("release_free_mouse", LIGHT_MODAL_TOKEN)
+			if c.has_method("block_look"):
+				c.call("block_look", LIGHT_MODAL_TOKEN, false)
+			if c.has_method("block_moving"):
+				c.call("block_moving", LIGHT_MODAL_TOKEN, false)
+
+
+func _sync_light_modal_from_node(light: Node) -> void:
+	if not is_instance_valid(light):
+		return
+	_light_ui_syncing = true
+	var kind := str(light.get_meta(&"tldmm_light_kind", "spot_light"))
+	var ldef: Array = MOD_LIGHT_DEFS.get(kind, MOD_LIGHT_DEFS["spot_light"]) as Array
+	var lname := str(ldef[0])
+	var active := bool(light.get_meta(&"tldmm_light_active", false))
+	var want := bool(light.get_meta(&"tldmm_light_want_on", false))
+	var v := _attached_vehicle_of_prop(light)
+	if _light_modal_title:
+		_light_modal_title.text = lname.to_upper()
+	if _light_modal_status:
+		if v == null:
+			_light_modal_status.text = "Standalone — Attach [G] to a vehicle (requires battery & Ignition ON)"
+		elif _vehicle_has_ignition_power(v):
+			_light_modal_status.text = "Attached to Vehicle — Car battery powered (Ignition ON)"
+		elif _vehicle_has_electric_power(v):
+			_light_modal_status.text = "Attached to Vehicle — IGNITION OFF (Press [I] in car to power!)"
+		else:
+			_light_modal_status.text = "Attached to Vehicle — NO BATTERY POWER!"
+	if _light_power_btn:
+		_light_power_btn.text = "POWER: ON" if (active or want) else "POWER: OFF"
+		_light_power_btn.modulate = Color("#7CFFB2") if active else Color(1, 1, 1, 0.90)
+
+	var def_col := ldef[2] as Color
+	var col_v: Variant = light.get_meta(&"tldmm_light_color", def_col)
+	var col: Color = col_v as Color if col_v is Color else def_col
+	var bright := clampf(float(light.get_meta(&"tldmm_light_brightness", 1.0)), 0.10, 3.00)
+
+	if _light_swatch_rect:
+		_light_swatch_rect.color = col
+	if _light_hex_edit:
+		_light_hex_edit.text = "#" + col.to_html(false).to_upper()
+	if _light_rgb_sliders.size() == 3:
+		var comps: Array[int] = [col.r8, col.g8, col.b8]
+		for i: int in 3:
+			_light_rgb_sliders[i].value = float(comps[i])
+			_light_rgb_vals[i].text = str(comps[i])
+	if _light_bright_slider:
+		_light_bright_slider.value = float(roundi(bright * 100.0))
+	if _light_bright_lbl:
+		_light_bright_lbl.text = "%d%%" % roundi(bright * 100.0)
+	_light_ui_syncing = false
+
+
+func _apply_light_modal_color(col: Color) -> void:
+	var obj := instance_from_id(_light_target_id)
+	if obj is Node and is_instance_valid(obj as Object):
+		var l := obj as Node
+		_set_mod_light_color(l, col)
+		_sync_light_modal_from_node(l)
+
+
+func _apply_light_modal_brightness(bright: float) -> void:
+	var obj := instance_from_id(_light_target_id)
+	if obj is Node and is_instance_valid(obj as Object):
+		var l := obj as Node
+		_set_mod_light_brightness(l, bright)
+		_sync_light_modal_from_node(l)
+
+
+func _copy_light_modal_values() -> void:
+	var obj := instance_from_id(_light_target_id)
+	if not (obj is Node) or not is_instance_valid(obj as Object):
+		return
+	var l := obj as Node
+	var kind := str(l.get_meta(&"tldmm_light_kind", "spot_light"))
+	var def_col := (MOD_LIGHT_DEFS.get(kind, MOD_LIGHT_DEFS["spot_light"]) as Array)[2] as Color
+	var col_v: Variant = l.get_meta(&"tldmm_light_color", def_col)
+	var col: Color = col_v as Color if col_v is Color else def_col
+	var bright := clampf(float(l.get_meta(&"tldmm_light_brightness", 1.0)), 0.10, 3.00)
+	_copied_light_values = {"color": col, "brightness": bright}
+	var txt := "#%s | %d%%" % [col.to_html(false).to_upper(), roundi(bright * 100.0)]
+	if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+		DisplayServer.clipboard_set(txt)
+	_toast("Copied light values: %s" % txt)
+
+
+func _paste_light_modal_values() -> void:
+	var obj := instance_from_id(_light_target_id)
+	if not (obj is Node) or not is_instance_valid(obj as Object):
+		return
+	var l := obj as Node
+	var clip := DisplayServer.clipboard_get().strip_edges() if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD) else ""
+	var parsed_col: Variant = null
+	var parsed_br: Variant = null
+
+	if clip != "":
+		var parts := clip.split("|", false)
+		var cpart := parts[0].strip_edges()
+		if not cpart.begins_with("#") and cpart.length() == 6 and ("#" + cpart).is_valid_html_color():
+			cpart = "#" + cpart
+		if cpart.is_valid_html_color():
+			parsed_col = Color.html(cpart)
+		elif cpart.contains(","):
+			var rgb_p := cpart.split(",", false)
+			if rgb_p.size() >= 3:
+				parsed_col = Color8(
+					clampi(int(rgb_p[0].strip_edges()), 0, 255),
+					clampi(int(rgb_p[1].strip_edges()), 0, 255),
+					clampi(int(rgb_p[2].strip_edges()), 0, 255))
+		if parts.size() >= 2:
+			var b_str := parts[1].strip_edges().replace("%", "")
+			if b_str.is_valid_float():
+				var bv := float(b_str)
+				parsed_br = (bv / 100.0) if bv > 5.0 else bv
+
+	if parsed_col == null and _copied_light_values.get("color") is Color:
+		parsed_col = _copied_light_values["color"]
+		parsed_br = float(_copied_light_values.get("brightness", 1.0))
+
+	if parsed_col is Color:
+		l.set_meta(&"tldmm_light_color", parsed_col as Color)
+	if parsed_br != null:
+		l.set_meta(&"tldmm_light_brightness", clampf(float(parsed_br), 0.10, 3.00))
+	_refresh_mod_light(l)
+	_sync_light_modal_from_node(l)
+	_toast("Pasted light values!")
+
+
+# ==================================================================
+# TAB 3 — VEHICLE GARAGE (7-PART COLOR CUSTOMIZER & BUILD STORAGE)
+# ==================================================================
+
+func _build_garage_page() -> Control:
+	var page := HBoxContainer.new()
+	page.add_theme_constant_override("separation", 12)
+
+	# --- Left column: Vehicle Catalog + Saved Garage Slots
+	var left := VBoxContainer.new()
+	left.custom_minimum_size.x = 305
+	left.add_theme_constant_override("separation", 8)
+	page.add_child(left)
+
+	var cat_panel := PanelContainer.new()
+	cat_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_register_accent_sub_panel(cat_panel)
+	left.add_child(cat_panel)
+	var cat_col := VBoxContainer.new()
+	cat_col.add_theme_constant_override("separation", 5)
+	cat_panel.add_child(cat_col)
+
+	var cat_hdr := HBoxContainer.new()
+	cat_col.add_child(cat_hdr)
+	var ch := Label.new()
+	ch.text = "All Game Vehicles"
+	ch.add_theme_font_size_override("font_size", 15)
+	ch.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_register_accent_label(ch)
+	cat_hdr.add_child(ch)
+	var imp_btn := Button.new()
+	imp_btn.text = "Import Driven/Near"
+	imp_btn.tooltip_text = "Load the car you are currently driving or nearest vehicle into the Garage editor (with attached items!)"
+	imp_btn.add_theme_font_size_override("font_size", 11)
+	imp_btn.pressed.connect(_garage_import_world_car)
+	cat_hdr.add_child(imp_btn)
+
+	_garage_search = LineEdit.new()
+	_garage_search.placeholder_text = "Filter all vehicles..."
+	_garage_search.clear_button_enabled = true
+	_garage_search.text_changed.connect(func(_t: String) -> void: _garage_filter_catalog())
+	cat_col.add_child(_garage_search)
+
+	_garage_veh_list = ItemList.new()
+	_garage_veh_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_garage_veh_list.allow_reselect = true
+	_garage_veh_list.item_selected.connect(_on_garage_catalog_selected)
+	cat_col.add_child(_garage_veh_list)
+
+	# Saved Garage Storage Panel
+	var save_panel := PanelContainer.new()
+	save_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_register_accent_sub_panel(save_panel)
+	left.add_child(save_panel)
+	var scol := VBoxContainer.new()
+	scol.add_theme_constant_override("separation", 5)
+	save_panel.add_child(scol)
+
+	var sh := Label.new()
+	sh.text = "Saved Garage Builds"
+	sh.add_theme_font_size_override("font_size", 15)
+	_register_accent_label(sh)
+	scol.add_child(sh)
+
+	var s_in := HBoxContainer.new()
+	s_in.add_theme_constant_override("separation", 5)
+	scol.add_child(s_in)
+	_garage_save_name = LineEdit.new()
+	_garage_save_name.placeholder_text = "Build name (optional)..."
+	_garage_save_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	s_in.add_child(_garage_save_name)
+	var save_btn := Button.new()
+	save_btn.text = "Save Build"
+	save_btn.tooltip_text = "Save current colors, tuning, and any attached items to Garage"
+	save_btn.pressed.connect(func() -> void: _garage_save_current_build(false))
+	s_in.add_child(save_btn)
+
+	var save_world_btn := Button.new()
+	save_world_btn.text = "Save Driven/Active Car + Attached Items"
+	save_world_btn.add_theme_font_size_override("font_size", 11)
+	save_world_btn.pressed.connect(func() -> void: _garage_save_current_build(true))
+	scol.add_child(save_world_btn)
+
+	var s_scroll := ScrollContainer.new()
+	s_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	s_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scol.add_child(s_scroll)
+	_garage_slots_vbox = VBoxContainer.new()
+	_garage_slots_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_garage_slots_vbox.add_theme_constant_override("separation", 5)
+	s_scroll.add_child(_garage_slots_vbox)
+
+	# --- Right column: 3D Showroom + 7-Part Color Customizer + Spawn/Apply Actions
+	var right := PanelContainer.new()
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right.add_theme_stylebox_override("panel",
+		_flat(Color(0.055, 0.06, 0.072), Color(1, 1, 1, 0.09), 8, 1, 10))
+	page.add_child(right)
+
+	var r_scroll := ScrollContainer.new()
+	r_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	r_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	right.add_child(r_scroll)
+
+	var rcol := VBoxContainer.new()
+	rcol.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rcol.add_theme_constant_override("separation", 7)
+	r_scroll.add_child(rcol)
+
+	var mhdr := HBoxContainer.new()
+	mhdr.add_theme_constant_override("separation", 8)
+	rcol.add_child(mhdr)
+	_garage_model_lbl = Label.new()
+	_garage_model_lbl.text = "GARAGE SHOWROOM"
+	_garage_model_lbl.add_theme_font_size_override("font_size", 17)
+	_garage_model_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_register_accent_label(_garage_model_lbl)
+	mhdr.add_child(_garage_model_lbl)
+	_garage_status_lbl = Label.new()
+	_garage_status_lbl.modulate = Color(1, 1, 1, 0.72)
+	_garage_status_lbl.add_theme_font_size_override("font_size", 12)
+	mhdr.add_child(_garage_status_lbl)
+
+	# Interactive 3D Showroom Viewport
+	var vp_box := PanelContainer.new()
+	vp_box.custom_minimum_size = Vector2(340, 195)
+	vp_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	vp_box.mouse_filter = Control.MOUSE_FILTER_STOP
+	vp_box.gui_input.connect(_on_garage_preview_input)
+	rcol.add_child(vp_box)
+
+	var vpc := SubViewportContainer.new()
+	vpc.stretch = true
+	vpc.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	vpc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vp_box.add_child(vpc)
+	_garage_vp = SubViewport.new()
+	_garage_vp.own_world_3d = true
+	_garage_vp.transparent_bg = false
+	_garage_vp.render_target_update_mode = SubViewport.UPDATE_WHEN_VISIBLE
+	vpc.add_child(_garage_vp)
+
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.085, 0.095, 0.12)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color.WHITE
+	env.ambient_light_energy = 0.85
+	var we := WorldEnvironment.new()
+	we.environment = env
+	_garage_vp.add_child(we)
+	var sun1 := DirectionalLight3D.new()
+	sun1.rotation_degrees = Vector3(-36, 40, 0)
+	sun1.light_energy = 1.6
+	_garage_vp.add_child(sun1)
+	var sun2 := DirectionalLight3D.new()
+	sun2.rotation_degrees = Vector3(-25, -135, 0)
+	sun2.light_energy = 0.65
+	_garage_vp.add_child(sun2)
+	_garage_pivot = Node3D.new()
+	_garage_vp.add_child(_garage_pivot)
+	_garage_holder = Node3D.new()
+	_garage_pivot.add_child(_garage_holder)
+	_garage_cam = Camera3D.new()
+	_garage_cam.fov = 38.0
+	_garage_cam.current = true
+	_garage_vp.add_child(_garage_cam)
+
+	# 7 Category Selector Tabs
+	var cats_row := HFlowContainer.new()
+	cats_row.add_theme_constant_override("h_separation", 6)
+	cats_row.add_theme_constant_override("v_separation", 4)
+	rcol.add_child(cats_row)
+	var cat_grp := ButtonGroup.new()
+	_garage_cat_btns.clear()
+	for cdef: Array in GARAGE_CATS:
+		var ck := str(cdef[0])
+		var cname := str(cdef[1])
+		var cb := Button.new()
+		cb.text = cname
+		cb.toggle_mode = true
+		cb.button_group = cat_grp
+		cb.custom_minimum_size = Vector2(92, 30)
+		cb.add_theme_font_size_override("font_size", 12)
+		cb.pressed.connect(func() -> void: _select_garage_category(ck))
+		cats_row.add_child(cb)
+		_garage_cat_btns[ck] = cb
+
+	# Color Controls Box
+	var cbox := PanelContainer.new()
+	_register_accent_sub_panel(cbox)
+	rcol.add_child(cbox)
+	var ccol := VBoxContainer.new()
+	ccol.add_theme_constant_override("separation", 5)
+	cbox.add_child(ccol)
+
+	var hrow := HBoxContainer.new()
+	hrow.add_theme_constant_override("separation", 6)
+	ccol.add_child(hrow)
+	var swp := PanelContainer.new()
+	swp.custom_minimum_size = Vector2(36, 28)
+	hrow.add_child(swp)
+	_garage_swatch_rect = ColorRect.new()
+	_garage_swatch_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	swp.add_child(_garage_swatch_rect)
+
+	_garage_hex_edit = LineEdit.new()
+	_garage_hex_edit.placeholder_text = "#D92323"
+	_garage_hex_edit.custom_minimum_size.x = 92
+	_garage_hex_edit.text_submitted.connect(func(txt: String) -> void:
+		var hs := txt.strip_edges()
+		if not hs.begins_with("#"):
+			hs = "#" + hs
+		if hs.is_valid_html_color():
+			var base := Color.html(hs)
+			var cur_a := _garage_alpha_slider.value / 100.0 if _garage_alpha_slider else 1.0
+			_set_garage_category_color(_garage_active_cat, Color(base.r, base.g, base.b, cur_a)))
+	hrow.add_child(_garage_hex_edit)
+
+	var gcp := Button.new()
+	gcp.text = "Copy"
+	gcp.pressed.connect(func() -> void:
+		var c: Color = _garage_colors.get(_garage_active_cat, Color.WHITE) as Color
+		_garage_copied_color = c
+		var hs := "#" + c.to_html(false).to_upper()
+		if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+			DisplayServer.clipboard_set(hs)
+		_toast("Copied color %s" % hs))
+	hrow.add_child(gcp)
+
+	var gpa := Button.new()
+	gpa.text = "Paste"
+	gpa.pressed.connect(func() -> void:
+		var col := _garage_copied_color
+		if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
+			var cl := DisplayServer.clipboard_get().strip_edges()
+			if cl != "":
+				var cand := cl if cl.begins_with("#") else ("#" + cl)
+				if cand.is_valid_html_color():
+					col = Color.html(cand)
+		var cur_a := _garage_alpha_slider.value / 100.0 if _garage_alpha_slider else 1.0
+		_set_garage_category_color(_garage_active_cat, Color(col.r, col.g, col.b, cur_a)))
+	hrow.add_child(gpa)
+
+	var grst := Button.new()
+	grst.text = "Reset Part"
+	grst.pressed.connect(_reset_garage_active_category)
+	hrow.add_child(grst)
+
+	var grstall := Button.new()
+	grstall.text = "Reset All"
+	grstall.pressed.connect(_reset_garage_all_categories)
+	hrow.add_child(grstall)
+
+	# RGB + Alpha Sliders
+	_garage_rgb_sliders.clear()
+	_garage_rgb_vals.clear()
+	var rgb_grid := GridContainer.new()
+	rgb_grid.columns = 4
+	rgb_grid.add_theme_constant_override("h_separation", 8)
+	rgb_grid.add_theme_constant_override("v_separation", 3)
+	ccol.add_child(rgb_grid)
+	for i: int in 3:
+		var lbl := Label.new()
+		lbl.text = ["R", "G", "B"][i]
+		lbl.custom_minimum_size.x = 18
+		rgb_grid.add_child(lbl)
+		var sl := HSlider.new()
+		sl.min_value = 0.0
+		sl.max_value = 255.0
+		sl.step = 1.0
+		sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		sl.value_changed.connect(func(_v: float) -> void:
+			if _garage_ui_syncing:
+				return
+			var a_v := _garage_alpha_slider.value / 100.0 if _garage_alpha_slider else 1.0
+			_set_garage_category_color(_garage_active_cat, Color(
+				_garage_rgb_sliders[0].value / 255.0,
+				_garage_rgb_sliders[1].value / 255.0,
+				_garage_rgb_sliders[2].value / 255.0,
+				a_v)))
+		rgb_grid.add_child(sl)
+		var vl := Label.new()
+		vl.custom_minimum_size.x = 32
+		vl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		rgb_grid.add_child(vl)
+		var spacer := Control.new()
+		spacer.custom_minimum_size.x = 2
+		rgb_grid.add_child(spacer)
+		_garage_rgb_sliders.append(sl)
+		_garage_rgb_vals.append(vl)
+
+	# Window Tint / Opacity slider row + Quick Swatches
+	var a_row := HBoxContainer.new()
+	a_row.add_theme_constant_override("separation", 6)
+	ccol.add_child(a_row)
+	var al := Label.new()
+	al.text = "Window/Tint Alpha:"
+	al.add_theme_font_size_override("font_size", 11)
+	a_row.add_child(al)
+	_garage_alpha_slider = HSlider.new()
+	_garage_alpha_slider.min_value = 15.0
+	_garage_alpha_slider.max_value = 100.0
+	_garage_alpha_slider.step = 5.0
+	_garage_alpha_slider.value = 100.0
+	_garage_alpha_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_garage_alpha_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_garage_alpha_slider.value_changed.connect(func(v: float) -> void:
+		if _garage_ui_syncing:
+			return
+		var cur_c := _garage_colors.get(_garage_active_cat, Color.WHITE) as Color if _garage_colors.has(_garage_active_cat) else Color(
+			_garage_rgb_sliders[0].value / 255.0,
+			_garage_rgb_sliders[1].value / 255.0,
+			_garage_rgb_sliders[2].value / 255.0,
+			1.0)
+		_set_garage_category_color(_garage_active_cat, Color(cur_c.r, cur_c.g, cur_c.b, v / 100.0)))
+	a_row.add_child(_garage_alpha_slider)
+	_garage_alpha_lbl = Label.new()
+	_garage_alpha_lbl.text = "100%"
+	_garage_alpha_lbl.custom_minimum_size.x = 40
+	a_row.add_child(_garage_alpha_lbl)
+
+	var sw_row := HBoxContainer.new()
+	sw_row.add_theme_constant_override("separation", 5)
+	ccol.add_child(sw_row)
+	for swc: Color in GARAGE_SWATCHES:
+		var sb := Button.new()
+		sb.custom_minimum_size = Vector2(28, 22)
+		sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var st := StyleBoxFlat.new()
+		st.bg_color = swc
+		st.set_corner_radius_all(4)
+		st.set_border_width_all(1)
+		st.border_color = Color(1, 1, 1, 0.35)
+		sb.add_theme_stylebox_override("normal", st)
+		sb.add_theme_stylebox_override("hover", st)
+		sb.add_theme_stylebox_override("pressed", st)
+		sb.pressed.connect(func() -> void:
+			var cur_a := 0.50 if _garage_active_cat == "windows" else (_garage_alpha_slider.value / 100.0 if _garage_alpha_slider else 1.0)
+			_set_garage_category_color(_garage_active_cat, Color(swc.r, swc.g, swc.b, cur_a)))
+		sw_row.add_child(sb)
+
+	# Bottom Spawn / Apply / Clean Action Row
+	var act_row := HBoxContainer.new()
+	act_row.add_theme_constant_override("separation", 6)
+	rcol.add_child(act_row)
+	var sp_btn := Button.new()
+	sp_btn.text = "Spawn Customized Car"
+	sp_btn.custom_minimum_size.y = 36
+	sp_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sp_btn.pressed.connect(_garage_spawn_current_build)
+	act_row.add_child(sp_btn)
+
+	var ap_btn := Button.new()
+	ap_btn.text = "Apply Colors to Car"
+	ap_btn.custom_minimum_size.y = 36
+	ap_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ap_btn.pressed.connect(_garage_apply_to_world_car)
+	act_row.add_child(ap_btn)
+
+	var cl_btn := Button.new()
+	cl_btn.text = "Clean Car (No Rust/Dirt)"
+	cl_btn.custom_minimum_size.y = 36
+	cl_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	cl_btn.pressed.connect(_garage_clean_current_car)
+	act_row.add_child(cl_btn)
+
+	_select_garage_category("body")
+	_garage_rebuild_slots_ui()
+	return page
+
+
+func _refresh_garage_tab() -> void:
+	_garage_refresh_catalog()
+	_garage_rebuild_slots_ui()
+	_sync_garage_color_controls()
+	if _garage_sel_entry.is_empty() and not _garage_filtered.is_empty():
+		_garage_veh_list.select(0)
+		_on_garage_catalog_selected(0)
+
+
+func _garage_refresh_catalog() -> void:
+	var seen_scenes := {}
+	_garage_catalog.clear()
+	var t := _tools()
+	var list: Array = _all
+	if list.is_empty() and t != null and t.has_method("all_spawnables"):
+		list = t.call("all_spawnables")
+	for s: Dictionary in list:
+		var cat := str(s.get("category", "")).to_lower()
+		if not cat.contains("vehicle") or cat.contains("part"):
+			continue
+		var w: Variant = s.get("what")
+		var spath := ""
+		if w is PackedScene:
+			spath = (w as PackedScene).resource_path
+		elif w is Dictionary:
+			spath = str((w as Dictionary).get("scene", ""))
+		if spath != "":
+			seen_scenes[spath] = true
+		_garage_catalog.append({
+			"label": str(s.get("label", "Vehicle")),
+			"scene": spath,
+			"what": w,
+		})
+	# Ensure all TldCarsData vehicles + core cars are always listed even before world init
+	var cars_data_scr: Variant = load("res://addons/tld_items/tld_cars_data.gd")
+	if cars_data_scr is Script:
+		var vehs_v: Variant = cars_data_scr.get("VEHICLES")
+		if vehs_v is Dictionary:
+			var vehs := vehs_v as Dictionary
+			for vk: Variant in vehs:
+				var row_v: Variant = vehs[vk]
+				if row_v is Dictionary:
+					var sp := str((row_v as Dictionary).get("scene", ""))
+					if sp != "" and not seen_scenes.has(sp) and ResourceLoader.exists(sp):
+						seen_scenes[sp] = true
+						var lbl := str(vk).replace("_full2", " b").trim_suffix("_full").trim_suffix("full").replace("_", " ").capitalize()
+						_garage_catalog.append({"label": lbl, "scene": sp, "what": load(sp)})
+	for extra: Array in [
+		["Car01", "res://addons/tld_items/car01_vehicle.tscn"],
+		["Car01 E", "res://addons/tld_items/car01e_vehicle.tscn"],
+		["car01teszt", "res://addons/tld_items/car01teszt_vehicle.tscn"],
+		["Old bicycle", "res://addons/tld_items/tld_bike.tscn"],
+	]:
+		var esp := str(extra[1])
+		if not seen_scenes.has(esp) and ResourceLoader.exists(esp):
+			seen_scenes[esp] = true
+			_garage_catalog.append({"label": str(extra[0]), "scene": esp, "what": load(esp)})
+	_garage_catalog.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return str(a.get("label", "")).naturalnocasecmp_to(str(b.get("label", ""))) < 0)
+	_garage_filter_catalog()
+
+
+func _garage_filter_catalog() -> void:
+	if not is_instance_valid(_garage_veh_list):
+		return
+	var q := _garage_search.text.strip_edges().to_lower() if is_instance_valid(_garage_search) else ""
+	_garage_veh_list.clear()
+	_garage_filtered.clear()
+	for entry: Dictionary in _garage_catalog:
+		var lbl := str(entry.get("label", ""))
+		if q == "" or lbl.to_lower().contains(q):
+			_garage_filtered.append(entry)
+			_garage_veh_list.add_item(lbl)
+
+
+func _on_garage_catalog_selected(idx: int) -> void:
+	if idx < 0 or idx >= _garage_filtered.size():
+		return
+	_garage_sel_slot_id = ""
+	_garage_linked_veh_id = 0
+	_garage_clean_car = false
+	_garage_preview_attached.clear()
+	_garage_saved_tuning.clear()
+	var entry := _garage_filtered[idx]
+	_garage_show_preview_entry(entry)
+
+
+func _select_garage_category(ck: String) -> void:
+	_garage_active_cat = ck
+	_sync_garage_color_controls()
+
+
+func _sync_garage_color_controls() -> void:
+	for k: Variant in _garage_cat_btns:
+		var b := _garage_cat_btns[k] as Button
+		if not is_instance_valid(b):
+			continue
+		var ks := str(k)
+		b.set_pressed_no_signal(ks == _garage_active_cat)
+		var base_lbl := ks.capitalize()
+		for cd: Array in GARAGE_CATS:
+			if str(cd[0]) == ks:
+				base_lbl = str(cd[1])
+				break
+		if _garage_colors.has(ks) and _garage_colors[ks] is Color:
+			b.text = base_lbl + " ●"
+			b.modulate = (_garage_colors[ks] as Color).lightened(0.35)
+		else:
+			b.text = base_lbl
+			b.modulate = Color.WHITE
+
+	_garage_ui_syncing = true
+	var has_c := _garage_colors.has(_garage_active_cat) and _garage_colors[_garage_active_cat] is Color
+	var col: Color = (_garage_colors[_garage_active_cat] as Color) if has_c else (Color(0.5, 0.7, 0.85, 0.45) if _garage_active_cat == "windows" else Color("#D92323"))
+	if is_instance_valid(_garage_swatch_rect):
+		_garage_swatch_rect.color = col if has_c else Color(0.22, 0.24, 0.28, 1.0)
+	if is_instance_valid(_garage_hex_edit):
+		_garage_hex_edit.text = ("#" + col.to_html(false).to_upper()) if has_c else "Stock"
+	if _garage_rgb_sliders.size() == 3:
+		var comps: Array[int] = [col.r8, col.g8, col.b8]
+		for i: int in 3:
+			_garage_rgb_sliders[i].value = float(comps[i])
+			_garage_rgb_vals[i].text = str(comps[i])
+	if is_instance_valid(_garage_alpha_slider):
+		var ap := roundi(clampf(col.a, 0.15, 1.0) * 100.0) if has_c else (45 if _garage_active_cat == "windows" else 100)
+		_garage_alpha_slider.value = float(ap)
+		if is_instance_valid(_garage_alpha_lbl):
+			_garage_alpha_lbl.text = "%d%%" % ap
+	_garage_ui_syncing = false
+
+
+func _set_garage_category_color(ck: String, col: Color) -> void:
+	_garage_colors[ck] = col
+	_sync_garage_color_controls()
+	_garage_reapply_preview_colors()
+
+
+func _reset_garage_active_category() -> void:
+	_garage_colors.erase(_garage_active_cat)
+	_sync_garage_color_controls()
+	_garage_reapply_preview_colors()
+
+
+func _reset_garage_all_categories() -> void:
+	_garage_colors.clear()
+	_sync_garage_color_controls()
+	_garage_reapply_preview_colors()
+
+
+func _garage_reapply_preview_colors() -> void:
+	if not is_instance_valid(_garage_holder):
+		return
+	for ch in _garage_holder.get_children():
+		if is_instance_valid(ch) and not ch.is_queued_for_deletion():
+			_apply_garage_colors_to_vehicle(ch, _garage_colors)
+
+
+func _freeze_garage_preview_node(root: Node) -> void:
+	for n: Node in [root] + root.find_children("*", "Node", true, false):
+		n.process_mode = Node.PROCESS_MODE_DISABLED
+		if n is RigidBody3D:
+			var rb := n as RigidBody3D
+			rb.freeze_mode = RigidBody3D.FREEZE_MODE_STATIC
+			rb.freeze = true
+			rb.gravity_scale = 0.0
+			rb.collision_layer = 0
+			rb.collision_mask = 0
+			rb.linear_velocity = Vector3.ZERO
+			rb.angular_velocity = Vector3.ZERO
+			rb.sleeping = true
+		elif n is CollisionObject3D:
+			var co := n as CollisionObject3D
+			co.collision_layer = 0
+			co.collision_mask = 0
+		if n is SpotLight3D or n is OmniLight3D:
+			(n as Light3D).visible = false
+		if n is AudioStreamPlayer:
+			(n as AudioStreamPlayer).stop()
+			(n as AudioStreamPlayer).volume_db = -80.0
+		if n is AudioStreamPlayer3D:
+			(n as AudioStreamPlayer3D).stop()
+			(n as AudioStreamPlayer3D).volume_db = -80.0
+		for grp: StringName in [&"vehicle", &"tld_cars", &"saveable", &"origin_shift", &"vehicle_part", &"tld_attachable", &"tldmm_nos_bottle", &"tldmm_digital_dash", &"tldmm_mod_light", &"tldmm_mod_safe"]:
+			if n.is_in_group(grp):
+				n.remove_from_group(grp)
+
+
+func _garage_show_preview_entry(entry: Dictionary) -> void:
+	_garage_sel_entry = entry
+	if is_instance_valid(_garage_model_lbl):
+		_garage_model_lbl.text = str(entry.get("label", "Vehicle")).to_upper()
+	if is_instance_valid(_garage_status_lbl):
+		var att_n := _garage_preview_attached.size()
+		var base_s := "Saved Build" if _garage_sel_slot_id != "" else ("Linked World Car" if _garage_linked_veh_id != 0 else "Stock Catalog")
+		var clean_s := "  ·  Clean" if _garage_clean_car else ""
+		_garage_status_lbl.text = "%s%s%s" % [base_s, clean_s, ("  ·  %d attached item(s)" % att_n) if att_n > 0 else ""]
+	if not is_instance_valid(_garage_holder):
+		return
+	for c in _garage_holder.get_children():
+		c.queue_free()
+	_garage_holder.rotation = Vector3.ZERO
+	_garage_pivot.rotation = Vector3(0.0, -0.65, 0.0)
+	_garage_zoom = 1.0
+
+	var w: Variant = entry.get("what")
+	if w == null:
+		var sp := str(entry.get("scene", ""))
+		if sp != "" and ResourceLoader.exists(sp):
+			w = load(sp)
+	var v_node: Node3D = null
+	if w is PackedScene:
+		v_node = (w as PackedScene).instantiate() as Node3D
+	elif w is Dictionary:
+		var ds := str((w as Dictionary).get("scene", ""))
+		if ds != "" and ResourceLoader.exists(ds):
+			v_node = (load(ds) as PackedScene).instantiate() as Node3D
+	if v_node == null:
+		return
+
+	_garage_holder.add_child(v_node)
+	if v_node.has_method("_build") and v_node.find_children("*", "MeshInstance3D", true, false).is_empty():
+		v_node.call("_build")
+	_freeze_garage_preview_node(v_node)
+	if _garage_clean_car:
+		_clean_vehicle_rust_and_dirt(v_node)
+	_apply_garage_colors_to_vehicle(v_node, _garage_colors)
+
+	# Show attached items on the showroom preview too!
+	for item_d: Variant in _garage_preview_attached:
+		if item_d is Dictionary:
+			var p_item := _instantiate_garage_preview_attachment(item_d as Dictionary)
+			if p_item != null:
+				var rel_p := str((item_d as Dictionary).get("target_rel", "."))
+				var host: Node3D = v_node.get_node_or_null(NodePath(rel_p)) as Node3D if rel_p != "." and rel_p != "" else v_node
+				if host == null:
+					host = v_node
+				var pt_v: Variant = (item_d as Dictionary).get("point", Vector3.ZERO)
+				var lb_v: Variant = (item_d as Dictionary).get("local_basis", Basis.IDENTITY)
+				var pt: Vector3 = pt_v as Vector3 if pt_v is Vector3 else Vector3.ZERO
+				var lb: Basis = lb_v as Basis if lb_v is Basis else Basis.IDENTITY
+				host.add_child(p_item)
+				_freeze_garage_preview_node(p_item)
+				p_item.transform = Transform3D(lb, pt)
+
+	var box := AABB()
+	var first := true
+	for m in v_node.find_children("*", "MeshInstance3D", true, false):
+		var mi := m as MeshInstance3D
+		if mi.mesh == null or not mi.is_visible_in_tree():
+			continue
+		var bb := mi.get_aabb()
+		var c_xf := Transform3D.IDENTITY
+		var cur_p: Node = mi
+		while cur_p != null and cur_p != v_node:
+			if cur_p is Node3D:
+				c_xf = (cur_p as Node3D).transform * c_xf
+			cur_p = cur_p.get_parent()
+		bb = c_xf * bb
+		box = bb if first else box.merge(bb)
+		first = false
+	if first:
+		box = AABB(Vector3(-1.2, -0.5, -2.2), Vector3(2.4, 1.8, 4.4))
+	_garage_holder.position = -box.get_center()
+	var r := maxf(box.size.length() * 0.5, 1.2)
+	_garage_base_dist = r / sin(deg_to_rad(_garage_cam.fov * 0.5)) * 1.08
+	_garage_base_h = r * 0.32
+	_garage_place_camera()
+
+
+func _garage_place_camera() -> void:
+	if not is_instance_valid(_garage_cam):
+		return
+	var d := _garage_base_dist * _garage_zoom
+	_garage_cam.near = maxf(d * 0.01, 0.02)
+	_garage_cam.far = d * 12.0 + 60.0
+	_garage_cam.look_at_from_position(Vector3(0.0, _garage_base_h * _garage_zoom, d), Vector3.ZERO)
+
+
+func _on_garage_preview_input(e: InputEvent) -> void:
+	if e is InputEventMouseButton:
+		var mb := e as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			_garage_dragging = mb.pressed
+			if mb.pressed and mb.double_click:
+				_garage_spin = not _garage_spin
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_garage_zoom = clampf(_garage_zoom * 0.88, 0.35, 2.8)
+			_garage_place_camera()
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_garage_zoom = clampf(_garage_zoom * 1.13, 0.35, 2.8)
+			_garage_place_camera()
+	elif e is InputEventMouseMotion and _garage_dragging:
+		var mm := e as InputEventMouseMotion
+		_garage_pivot.rotate_y(mm.relative.x * 0.01)
+		_garage_holder.rotation.x = clampf(_garage_holder.rotation.x + mm.relative.y * 0.005, -0.85, 0.85)
+
+
+func _is_see_through_mat(m: Material) -> bool:
+	if m is ShaderMaterial:
+		var sh := (m as ShaderMaterial).shader
+		return sh != null and str(sh.resource_path).ends_with("_transparent.gdshader")
+	if m is BaseMaterial3D:
+		return (m as BaseMaterial3D).transparency != BaseMaterial3D.TRANSPARENCY_DISABLED
+	return false
+
+
+func _classify_car_surface(mi: MeshInstance3D, _si: int, orig_mat: Material, veh: Node) -> String:
+	var mi_l := str(mi.name).to_lower()
+	var mat_p := orig_mat.resource_path.to_lower() if orig_mat else ""
+	var mat_f := mat_p.get_file()
+	var mat_n := orig_mat.resource_name.to_lower() if orig_mat else ""
+
+	var has_wheel := mi.has_meta(&"hub_of")
+	var has_seat := false
+	var has_opening := false
+	var has_ext_mount := false
+	var anc_names := ""
+	var cur: Node = mi.get_parent()
+	while cur != null and cur != veh:
+		var cn := str(cur.name).to_lower()
+		anc_names += " " + cn
+		if cur.is_class("VehicleWheel"):
+			has_wheel = true
+		if cur.is_class("VehicleSeat"):
+			has_seat = true
+		if cur.is_class("VehicleOpening"):
+			has_opening = true
+		if "part_type" in cur:
+			var pt := str(cur.get("part_type")).to_lower()
+			if pt.contains("wheel") or pt.contains("tyre") or pt.contains("tire"):
+				has_wheel = true
+			elif pt.contains("door") or pt.contains("hood") or pt.contains("trunk") or pt.contains("bumper") or pt.contains("fender") or pt.contains("lid") or pt.contains("plate"):
+				has_ext_mount = true
+			elif pt.contains("visor") or pt.contains("glove") or pt.contains("radio") or pt.contains("speedo") or pt.contains("mirror"):
+				has_seat = true
+		cur = cur.get_parent()
+
+	# 1. Lights
+	if mat_f in ["red_lamp_off.tres", "index.tres", "lamp.tres", "lamp_off.tres", "lamp_off2.tres", "redlamp.tres"] \
+		or mi_l.contains("lamp") or mi_l.contains("headlight") or mi_l.contains("taillight") or mi_l.contains("blinker") or mi_l.contains("fenyszoro") \
+		or (anc_names.contains("lamps") and not mi_l.contains("rim")) or mat_n.contains("lamp"):
+		return "lights"
+
+	# 2. Windows / Glass
+	if _is_see_through_mat(orig_mat) or mat_p.contains("glass") or mat_p.contains("uveg") or mat_n.contains("glass") or mat_n.contains("uveg") \
+		or mi_l.contains("glass") or mi_l.contains("window") or mi_l.contains("windshield") or mi_l.contains("uveg") or mi_l.contains("ablak") or mi_l.contains("szelvedo"):
+		return "windows"
+
+	# 3. Wheels (tires & rims)
+	if has_wheel or mat_p.contains("tire") or mat_p.contains("tyre") or mat_p.contains("gumi") or mat_p.contains("rim") or mat_p.contains("felni") \
+		or ((mi_l.contains("wheel") or mi_l.contains("tyre") or mi_l.contains("tire") or mi_l.contains("gumi") or mi_l.contains("felni")) and not mi_l.contains("steering")) \
+		or (mi_l.contains("rim") and not anc_names.contains("lamps")):
+		return "wheels"
+
+	# 4. Interior (seats, dash, steering wheel, carpets, visors, gauges)
+	if has_seat or anc_names.contains("seat") or anc_names.contains("steering") or anc_names.contains("visor") or anc_names.contains("glove") \
+		or anc_names.contains("speedo") or anc_names.contains("radio") or anc_names.contains("pedal") \
+		or mi_l.contains("interior") or mi_l.contains("belso") or mi_l.contains("seat") or mi_l.contains("ules") or mi_l.contains("dash") \
+		or mi_l.contains("muszer") or mi_l.contains("kormany") or mi_l.contains("karpit") or mi_l.contains("huzat") or mi_l.contains("carpet") \
+		or mi_l.contains("szonyeg") or mi_l.contains("gear") or mi_l.contains("shift") \
+		or mat_p.contains("karpit") or mat_p.contains("huzat") or mat_p.contains("leather") or mat_p.contains("szivacs") \
+		or mat_n.contains("interior") or mat_n.contains("belso") or mat_n.contains("seat") or mat_n.contains("ules"):
+		return "interior"
+
+	# 5. Panels (doors, hood, trunk, bumpers, fenders)
+	if has_opening or has_ext_mount or mi_l.contains("door") or mi_l.contains("ajto") or mi_l.contains("hood") or mi_l.contains("motorhaz") \
+		or mi_l.contains("trunk") or mi_l.contains("csomag") or mi_l.contains("bumper") or mi_l.contains("lokharito") \
+		or mi_l.contains("fender") or mi_l.contains("sarvedo") or mi_l.contains("tailgate") or mi_l.contains("panel") \
+		or anc_names.contains("door") or anc_names.contains("hood") or anc_names.contains("trunk") or anc_names.contains("bumper"):
+		return "panels"
+
+	# 6. Frame (chassis underbody, engine/exhaust, axles, metal/chrome/dark structural parts)
+	if mi_l.contains("frame") or mi_l.contains("alvaz") or mi_l.contains("chassis") or mi_l.contains("engine") or mi_l.contains("motor") \
+		or mi_l.contains("exhaust") or mi_l.contains("kipufogo") or mi_l.contains("axle") or mi_l.contains("tengely") \
+		or mi_l.contains("coolant") or mi_l.contains("radiator") or mi_l.contains("lepcso") or mi_l.contains("padlo") \
+		or anc_names.contains("engine") or anc_names.contains("coolant") or anc_names.contains("battery") \
+		or mat_p.contains("metal") or mat_p.contains("fem") or mat_p.contains("krom") or mat_p.contains("chrome") or mat_p.contains("alvaz") \
+		or mat_n.contains("dark") or mat_n.contains("metal") or mat_n.contains("frame"):
+		return "frame"
+
+	# 7. Body (main shell, roof, quarter panels)
+	return "body"
+
+
+func _tint_vehicle_material(orig: Material, col: Color, cat: String) -> Material:
+	if orig == null:
+		var sm_new := StandardMaterial3D.new()
+		sm_new.albedo_color = col
+		if cat == "windows":
+			sm_new.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			sm_new.albedo_color.a = clampf(col.a, 0.15, 0.90)
+		return sm_new
+	var mat_k := "%d|%s|%s" % [orig.get_instance_id(), cat, col.to_html(true)]
+	if _garage_mat_cache.has(mat_k) and is_instance_valid(_garage_mat_cache[mat_k] as Object):
+		return _garage_mat_cache[mat_k] as Material
+	var dup := orig.duplicate() as Material
+	if dup is ShaderMaterial:
+		var sm := dup as ShaderMaterial
+		var prev_v: Variant = sm.get_shader_parameter(&"albedo_color")
+		var orig_a := (prev_v as Color).a if prev_v is Color else 1.0
+		var use_a := clampf(col.a, 0.15, 0.92) if cat == "windows" else orig_a
+		sm.set_shader_parameter(&"albedo_color", Color(col.r, col.g, col.b, use_a))
+		if cat == "lights":
+			for u: Variant in sm.shader.get_shader_uniform_list() if sm.shader != null else []:
+				var un := str((u as Dictionary).get("name", ""))
+				if un == "emission" or un == "emission_color":
+					sm.set_shader_parameter(StringName(un), Color(col.r, col.g, col.b, 1.0))
+	elif dup is BaseMaterial3D:
+		var bm := dup as BaseMaterial3D
+		var use_a := clampf(col.a, 0.15, 0.92) if cat == "windows" else bm.albedo_color.a
+		bm.albedo_color = Color(col.r, col.g, col.b, use_a)
+		if cat == "windows" and bm.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED:
+			bm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		if cat == "lights" and bm.emission_enabled:
+			bm.emission = Color(col.r, col.g, col.b)
+	_garage_mat_cache[mat_k] = dup
+	return dup
+
+
+func _is_inside_attached_prop(n: Node, veh: Node) -> bool:
+	var cur := n
+	while cur != null and cur != veh:
+		if cur is RigidBody3D and cur != veh and cur.has_meta(&"attached_to"):
+			return true
+		cur = cur.get_parent()
+	return false
+
+
+func _apply_garage_colors_to_vehicle(veh: Node, colors: Dictionary) -> void:
+	if not is_instance_valid(veh):
+		return
+	veh.set_meta(&"tldmm_garage_colors", colors.duplicate(true))
+	for n in veh.find_children("*", "MeshInstance3D", true, false):
+		var mi := n as MeshInstance3D
+		if mi.mesh == null or mi.has_meta(&"cond_preview") or _is_inside_attached_prop(mi, veh):
+			continue
+		for si: int in mi.mesh.get_surface_count():
+			var ok_k := StringName("tldmm_gorig_%d" % si)
+			if not mi.has_meta(ok_k):
+				mi.set_meta(ok_k, mi.get_active_material(si))
+			var orig: Material = mi.get_meta(ok_k) as Material
+			var cat := _classify_car_surface(mi, si, orig, veh)
+			if colors.has(cat) and colors[cat] is Color:
+				mi.set_surface_override_material(si, _tint_vehicle_material(orig, colors[cat] as Color, cat))
+			else:
+				# Restore original override/surface cleanly when category is reset
+				var ov := mi.get_surface_override_material(si)
+				if orig == null:
+					mi.set_surface_override_material(si, null)
+				elif ov != orig:
+					mi.set_surface_override_material(si, orig)
+	if colors.has("lights") and colors["lights"] is Color:
+		var lc := colors["lights"] as Color
+		for sl_n in veh.find_children("*", "SpotLight3D", true, false):
+			if not _is_inside_attached_prop(sl_n, veh):
+				(sl_n as SpotLight3D).light_color = Color(lc.r, lc.g, lc.b)
+	for m_v: Variant in veh.get("mounts") if "mounts" in veh and veh.get("mounts") is Array else []:
+		if m_v is Node and is_instance_valid(m_v as Object):
+			var mn := m_v as Node
+			var pt := str(mn.get("part_type")).to_lower() if "part_type" in mn else ""
+			if (pt.contains("wheel") or pt.contains("tyre")) and colors.has("wheels"):
+				mn.set("part_color", colors["wheels"])
+			elif (mn.is_class("VehicleOpening") or pt.contains("door") or pt.contains("hood") or pt.contains("trunk") or pt.contains("bumper")) and colors.has("panels"):
+				mn.set("part_color", colors["panels"])
+
+
+func _identify_vehicle_scene_and_label(veh: Node) -> Array:
+	var sp := str(veh.scene_file_path)
+	var lbl := str(veh.name)
+	if "kind" in veh and str(veh.get("kind")) != "":
+		var kd := str(veh.get("kind"))
+		var cars_data_scr: Variant = load("res://addons/tld_items/tld_cars_data.gd")
+		if cars_data_scr is Script and cars_data_scr.get("VEHICLES") is Dictionary:
+			var vehs := cars_data_scr.get("VEHICLES") as Dictionary
+			if vehs.has(kd) and vehs[kd] is Dictionary:
+				sp = str((vehs[kd] as Dictionary).get("scene", sp))
+				lbl = kd.replace("_full2", " b").trim_suffix("_full").trim_suffix("full").replace("_", " ").capitalize()
+	if sp == "" and "car01" in str(veh.name).to_lower():
+		sp = CAR01_STATIC_SCENE if not ResourceLoader.exists("res://addons/tld_items/car01_vehicle.tscn") else "res://addons/tld_items/car01_vehicle.tscn"
+		lbl = "Car01"
+	for entry: Dictionary in _garage_catalog:
+		if str(entry.get("scene", "")) == sp and sp != "":
+			lbl = str(entry.get("label", lbl))
+			break
+	return [sp, lbl]
+
+
+func _garage_active_world_vehicle() -> Node:
+	var p := _find_player()
+	var dv := _driven_vehicle_of(p)
+	if is_instance_valid(dv):
+		return dv
+	if is_instance_valid(_target):
+		return _target
+	var best: Node = null
+	var best_d := 22.0
+	if p != null:
+		for v in get_tree().get_nodes_in_group(&"vehicle"):
+			if is_instance_valid(v) and v is Node3D:
+				var d := (v as Node3D).global_position.distance_to(p.global_position)
+				if d < best_d:
+					best_d = d
+					best = v
+	return best
+
+
+func _capture_attached_items_of_vehicle(veh: Node) -> Array:
+	var out: Array = []
+	if not is_instance_valid(veh):
+		return out
+	for att in get_tree().get_nodes_in_group(&"tld_attachable"):
+		if not is_instance_valid(att) or not bool(att.get("attached")):
+			continue
+		var prop := att.get_parent()
+		if prop == null or not is_instance_valid(prop) or _attached_vehicle_of_prop(prop) != veh:
+			continue
+		var tgt_v: Variant = att.get("_target")
+		if not (tgt_v is Node) or not is_instance_valid(tgt_v as Object):
+			var mv: Variant = prop.get_meta(&"attached_to", null)
+			tgt_v = mv if mv is Node else veh
+		var tgt := tgt_v as Node
+		var target_rel := "."
+		if tgt != veh and veh.is_ancestor_of(tgt):
+			target_rel = str(veh.get_path_to(tgt))
+
+		var rec := {
+			"target_rel": target_rel,
+			"point": att.get("point") if att.get("point") is Vector3 else Vector3.ZERO,
+			"local_basis": att.get("_local_basis") if att.get("_local_basis") is Basis else Basis.IDENTITY,
+			"rigid": bool(att.get("rigid")),
+			"sits": bool(att.get("sits")),
+			"hang_at": att.get("hang_at") if att.get("hang_at") is Vector3 else Vector3.ZERO,
+		}
+		if prop.is_in_group(&"tldmm_nos_bottle"):
+			rec["kind"] = "mod:nos_bottle"
+			rec["label"] = "NOS Bottle"
+			rec["liquid"] = (prop.get_meta(&"liquid", {}) as Dictionary).duplicate(true)
+			rec["nos_dial"] = _get_nos_bottle_dial(prop)
+		elif prop.is_in_group(&"tldmm_digital_dash"):
+			rec["kind"] = "mod:digital_dash"
+			rec["label"] = "Digital Dash"
+			rec["dash_want_on"] = bool(prop.get_meta(&"tldmm_dash_want_on", true))
+		elif prop.is_in_group(&"tldmm_mod_light"):
+			rec["kind"] = "mod:light"
+			rec["light_kind"] = str(prop.get_meta(&"tldmm_light_kind", "spot_light"))
+			rec["label"] = str(prop.get_meta(&"display_name", "Light"))
+			rec["light_want_on"] = bool(prop.get_meta(&"tldmm_light_want_on", false))
+			rec["light_color"] = prop.get_meta(&"tldmm_light_color", Color.WHITE)
+			rec["light_brightness"] = float(prop.get_meta(&"tldmm_light_brightness", 1.0))
+		elif prop.is_in_group(&"tldmm_mod_safe"):
+			rec["kind"] = "mod:safe"
+			rec["safe_kind"] = str(prop.get_meta(&"tldmm_safe_kind", "safe_medium"))
+			rec["label"] = str(prop.get_meta(&"display_name", "Safe"))
+		elif prop.is_class("VehiclePart") or ("part_type" in prop and str(prop.get("part_type")) != ""):
+			rec["kind"] = "vanilla:part"
+			rec["part_type"] = str(prop.get("part_type"))
+			rec["part_color"] = prop.get("part_color") if "part_color" in prop and prop.get("part_color") is Color else Color.WHITE
+			rec["label"] = str(prop.get_meta(&"display_name", rec["part_type"]))
+		else:
+			rec["kind"] = "vanilla:scene"
+			var sp := str(prop.scene_file_path)
+			var lb := str(prop.get_meta(&"display_name", prop.name))
+			if prop.has_meta(&"tld_made"):
+				var tm: Variant = prop.get_meta(&"tld_made")
+				if tm is Array and (tm as Array).size() >= 1:
+					if sp == "":
+						sp = str((tm as Array)[0])
+					if (tm as Array).size() >= 2:
+						lb = str((tm as Array)[1])
+			rec["scene"] = sp
+			rec["label"] = lb
+			if prop.has_meta(&"liquid"):
+				rec["liquid"] = (prop.get_meta(&"liquid", {}) as Dictionary).duplicate(true)
+			if prop.has_meta(&"fl_on"):
+				rec["fl_on"] = bool(prop.get_meta(&"fl_on"))
+		out.append(rec)
+	return out
+
+
+func _garage_capture_vehicle_build(veh: Node, build_name: String, colors_override: Dictionary = {}) -> Dictionary:
+	var id_info := _identify_vehicle_scene_and_label(veh)
+	var sp := str(id_info[0])
+	var m_lbl := str(id_info[1])
+	var cols: Dictionary = colors_override.duplicate(true) if not colors_override.is_empty() else (veh.get_meta(&"tldmm_garage_colors", {}) as Dictionary).duplicate(true)
+	var m_cur := _mult_of(veh) if veh.has_meta(META_MULT) else {}
+	var gm_cur := _gear_mult_of(veh) if veh.has_meta(META_GEAR_MULT) else {}
+	var tuning := {
+		"mult": m_cur.duplicate(true),
+		"gear_mult": gm_cur.duplicate(true),
+		"gear_count": int(veh.get_meta(META_GEAR_COUNT, 0)),
+		"custom_ratios": (veh.get_meta(META_CUSTOM_RATIOS, []) as Array).duplicate(true),
+	}
+	return {
+		"name": build_name if build_name != "" else m_lbl,
+		"model_label": m_lbl,
+		"scene": sp,
+		"colors": cols,
+		"clean": _garage_clean_car or bool(veh.get_meta(&"tldmm_clean", false)),
+		"tuning": tuning,
+		"nos_dial": _get_vehicle_nos_dial(veh),
+		"attached": _capture_attached_items_of_vehicle(veh),
+		"saved_at": Time.get_unix_time_from_system(),
+	}
+
+
+func _instantiate_garage_preview_attachment(rec: Dictionary) -> Node3D:
+	var k := str(rec.get("kind", ""))
+	if k == "mod:nos_bottle":
+		var lq: Variant = rec.get("liquid", {})
+		var amt := float((lq as Dictionary).get("amount", NOS_BOTTLE_CAP)) if lq is Dictionary else NOS_BOTTLE_CAP
+		var nb := _create_nos_bottle_node(amt, float(rec.get("nos_dial", 0.60)))
+		return nb
+	elif k == "mod:digital_dash":
+		return _create_digital_dash_node()
+	elif k == "mod:light":
+		var lk := str(rec.get("light_kind", "spot_light"))
+		var ml := _create_mod_light_node(lk)
+		if rec.get("light_color") is Color:
+			ml.set_meta(&"tldmm_light_color", rec["light_color"])
+		ml.set_meta(&"tldmm_light_brightness", float(rec.get("light_brightness", 1.0)))
+		ml.set_meta(&"tldmm_light_want_on", bool(rec.get("light_want_on", false)))
+		_refresh_mod_light(ml)
+		return ml
+	elif k == "mod:safe":
+		return _create_mod_safe_node(str(rec.get("safe_kind", "safe_medium")))
+	elif k == "vanilla:part":
+		var ps_path := "res://addons/tld_items/car01_part.tscn"
+		if ResourceLoader.exists(ps_path):
+			var pn := (load(ps_path) as PackedScene).instantiate() as Node3D
+			if pn.has_method("setup"):
+				pn.call("setup", {"type": str(rec.get("part_type", "")), "color": rec.get("part_color", Color.WHITE)})
+			return pn
+	else:
+		var sp := str(rec.get("scene", ""))
+		if sp != "" and ResourceLoader.exists(sp):
+			var res: Variant = load(sp)
+			if res is PackedScene:
+				return (res as PackedScene).instantiate() as Node3D
+	return null
+
+
+func _garage_import_world_car() -> void:
+	var v := _garage_active_world_vehicle()
+	if v == null:
+		_toast("Drive or stand near a vehicle in-world first!")
+		return
+	var captured := _garage_capture_vehicle_build(v, "")
+	_garage_sel_slot_id = ""
+	_garage_linked_veh_id = v.get_instance_id()
+	_garage_colors = (captured.get("colors", {}) as Dictionary).duplicate(true)
+	_garage_clean_car = bool(captured.get("clean", false))
+	_garage_preview_attached = (captured.get("attached", []) as Array).duplicate(true)
+	_garage_saved_tuning = (captured.get("tuning", {}) as Dictionary).duplicate(true)
+	_garage_saved_nos_dial = float(captured.get("nos_dial", 0.60))
+	var sp := str(captured.get("scene", ""))
+	var lbl := str(captured.get("model_label", "Vehicle"))
+	if is_instance_valid(_garage_save_name) and _garage_save_name.text.strip_edges() == "":
+		_garage_save_name.text = lbl + " Custom"
+	_sync_garage_color_controls()
+	_garage_show_preview_entry({"label": lbl, "scene": sp, "what": load(sp) if sp != "" and ResourceLoader.exists(sp) else null})
+	_toast("Imported %s (%d attached items)" % [lbl, _garage_preview_attached.size()])
+
+
+func _clean_cond_node_wear(cn: Node) -> void:
+	if not is_instance_valid(cn):
+		return
+	if cn.has_method(&"condition_state") and cn.has_method(&"set_condition"):
+		var st_v: Variant = cn.call(&"condition_state")
+		if st_v is Dictionary:
+			var st := st_v as Dictionary
+			for pkey: Variant in st:
+				var arr_v: Variant = st[pkey]
+				var n_slots := 1
+				if arr_v is PackedInt32Array:
+					n_slots = maxi((arr_v as PackedInt32Array).size(), 1)
+				elif arr_v is Array:
+					n_slots = maxi((arr_v as Array).size(), 1)
+				var zeros := PackedInt32Array()
+				zeros.resize(n_slots)
+				zeros.fill(0)
+				cn.call(&"set_condition", str(pkey), zeros)
+	if "wear" in cn:
+		cn.set(&"wear", 0)
+	if "rub_progress" in cn:
+		var rp: Variant = cn.get(&"rub_progress")
+		if rp is Dictionary:
+			(rp as Dictionary).clear()
+
+
+func _clean_vehicle_rust_and_dirt(veh: Node) -> void:
+	if not is_instance_valid(veh):
+		return
+	veh.set_meta(&"tldmm_clean", true)
+	# Strip temporary cleaning preview overlays and Garage color overrides before restoring clean materials
+	for n in veh.find_children("*", "MeshInstance3D", true, false):
+		var mi := n as MeshInstance3D
+		if mi.has_meta(&"cond_preview"):
+			mi.queue_free()
+			continue
+		if mi.mesh == null or _is_inside_attached_prop(mi, veh):
+			continue
+		for si: int in mi.mesh.get_surface_count():
+			var ok_k := StringName("tldmm_gorig_%d" % si)
+			if mi.has_meta(ok_k):
+				mi.set_surface_override_material(si, mi.get_meta(ok_k) as Material)
+				mi.remove_meta(ok_k)
+	# Clean condition_state() across the vehicle and any mounted parts / sub-components
+	_clean_cond_node_wear(veh)
+	for ch in veh.find_children("*", "Node", true, false):
+		if _is_inside_attached_prop(ch, veh):
+			continue
+		if ch.has_method(&"condition_state") and ch.has_method(&"set_condition"):
+			_clean_cond_node_wear(ch)
+	for m_v: Variant in veh.get("mounts") if "mounts" in veh and veh.get("mounts") is Array else []:
+		if m_v is Node and is_instance_valid(m_v as Object):
+			_clean_cond_node_wear(m_v as Node)
+	# Zero any dirt/dust/rust shader uniforms on per-instance ShaderMaterials
+	for n in veh.find_children("*", "MeshInstance3D", true, false):
+		var mi := n as MeshInstance3D
+		if mi.mesh == null or mi.has_meta(&"cond_preview") or _is_inside_attached_prop(mi, veh):
+			continue
+		for si: int in mi.mesh.get_surface_count():
+			var mat := mi.get_active_material(si)
+			if mat is ShaderMaterial and mat.resource_path == "":
+				var sm := mat as ShaderMaterial
+				if sm.shader != null:
+					for u: Variant in sm.shader.get_shader_uniform_list():
+						var un := str((u as Dictionary).get("name", ""))
+						if un in ["dirt", "dust", "rust", "mud", "grime", "wear", "dirt_amount", "rust_amount", "wear_amount", "dust_amount"]:
+							sm.set_shader_parameter(StringName(un), 0.0)
+
+
+func _garage_clean_current_car() -> void:
+	_garage_clean_car = true
+	if is_instance_valid(_garage_holder):
+		for ch in _garage_holder.get_children():
+			if is_instance_valid(ch) and not ch.is_queued_for_deletion():
+				_clean_vehicle_rust_and_dirt(ch)
+				if not _garage_colors.is_empty():
+					_apply_garage_colors_to_vehicle(ch, _garage_colors)
+	var v := _garage_active_world_vehicle()
+	if v != null:
+		var prev_cols: Dictionary = (v.get_meta(&"tldmm_garage_colors", {}) as Dictionary).duplicate(true)
+		_clean_vehicle_rust_and_dirt(v)
+		if not prev_cols.is_empty():
+			_apply_garage_colors_to_vehicle(v, prev_cols)
+	if is_instance_valid(_garage_status_lbl):
+		var att_n := _garage_preview_attached.size()
+		var base_s := "Saved Build" if _garage_sel_slot_id != "" else ("Linked World Car" if _garage_linked_veh_id != 0 else "Stock Catalog")
+		_garage_status_lbl.text = "%s  ·  Clean%s" % [base_s, ("  ·  %d attached item(s)" % att_n) if att_n > 0 else ""]
+	if v != null:
+		_toast("Cleaned %s — all rust & dirt removed!" % str(v.name))
+	else:
+		_toast("Cleaned Garage car preview (and will spawn clean)!")
+
+
+func _garage_apply_to_world_car() -> void:
+	var v := _garage_active_world_vehicle()
+	if v == null:
+		_toast("Drive or stand near a vehicle in-world to apply colors!")
+		return
+	if _garage_clean_car:
+		_clean_vehicle_rust_and_dirt(v)
+	_apply_garage_colors_to_vehicle(v, _garage_colors)
+	_toast("Applied Garage colors to %s!" % str(v.name))
+
+
+func _garage_save_current_build(from_world_car: bool) -> void:
+	var bname := _garage_save_name.text.strip_edges() if is_instance_valid(_garage_save_name) else ""
+	var data: Dictionary = {}
+	if from_world_car:
+		var v := _garage_active_world_vehicle()
+		if v == null:
+			_toast("No active vehicle in world to save!")
+			return
+		data = _garage_capture_vehicle_build(v, bname, _garage_colors if not _garage_colors.is_empty() else {})
+	else:
+		var lv := instance_from_id(_garage_linked_veh_id) if _garage_linked_veh_id != 0 else null
+		if lv is Node and is_instance_valid(lv as Object):
+			data = _garage_capture_vehicle_build(lv as Node, bname, _garage_colors)
+		else:
+			if _garage_sel_entry.is_empty():
+				_toast("Pick a vehicle or import a car first!")
+				return
+			var mlbl := str(_garage_sel_entry.get("label", "Vehicle"))
+			data = {
+				"name": bname if bname != "" else mlbl,
+				"model_label": mlbl,
+				"scene": str(_garage_sel_entry.get("scene", "")),
+				"colors": _garage_colors.duplicate(true),
+				"clean": _garage_clean_car,
+				"tuning": _garage_saved_tuning.duplicate(true),
+				"nos_dial": _garage_saved_nos_dial,
+				"attached": _garage_preview_attached.duplicate(true),
+				"saved_at": Time.get_unix_time_from_system(),
+			}
+	var slot_id := "slot_%d" % Time.get_ticks_usec()
+	_garage_builds.append({"id": slot_id, "build": data})
+	_save_garage_builds()
+	_garage_sel_slot_id = slot_id
+	_garage_rebuild_slots_ui()
+	_toast("Saved '%s' (%d attached items) to Garage!" % [str(data.get("name", "Build")), (data.get("attached", []) as Array).size()])
+
+
+func _load_garage_builds() -> void:
+	_garage_builds.clear()
+	var cfg := ConfigFile.new()
+	if cfg.load(GARAGE_PATH) != OK:
+		return
+	for sec: String in cfg.get_sections():
+		var bv: Variant = cfg.get_value(sec, "build", {})
+		if bv is Dictionary and not (bv as Dictionary).is_empty():
+			_garage_builds.append({"id": sec, "build": bv as Dictionary})
+
+
+func _save_garage_builds() -> void:
+	DirAccess.make_dir_recursive_absolute("user://mods")
+	var cfg := ConfigFile.new()
+	for row: Dictionary in _garage_builds:
+		cfg.set_value(str(row.get("id", "slot")), "build", row.get("build", {}))
+	cfg.save(GARAGE_PATH)
+
+
+func _garage_rebuild_slots_ui() -> void:
+	if not is_instance_valid(_garage_slots_vbox):
+		return
+	for c in _garage_slots_vbox.get_children():
+		c.queue_free()
+	if _garage_builds.is_empty():
+		var empty_l := Label.new()
+		empty_l.text = "No saved cars yet.\nPick a car or click 'Import Driven/Near', customize colors, and press Save Build!"
+		empty_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		empty_l.modulate = Color(1, 1, 1, 0.58)
+		empty_l.add_theme_font_size_override("font_size", 11)
+		_garage_slots_vbox.add_child(empty_l)
+		return
+	for row: Dictionary in _garage_builds:
+		var sid := str(row.get("id", ""))
+		var b: Dictionary = row.get("build", {}) as Dictionary
+		var card := PanelContainer.new()
+		var is_sel := (sid == _garage_sel_slot_id)
+		card.add_theme_stylebox_override("panel",
+			_flat(Color(0.11, 0.12, 0.15) if not is_sel else Color(0.12, 0.14, 0.18).lerp(_accent, 0.18),
+				_accent if is_sel else Color(1, 1, 1, 0.12), 6, 1, 6))
+		_garage_slots_vbox.add_child(card)
+		var vc := VBoxContainer.new()
+		vc.add_theme_constant_override("separation", 3)
+		card.add_child(vc)
+		var att_c := (b.get("attached", []) as Array).size()
+		var title_l := Label.new()
+		title_l.text = "%s (%s)%s" % [str(b.get("name", "Saved Car")), str(b.get("model_label", "?")), (" · %d att." % att_c) if att_c > 0 else ""]
+		title_l.add_theme_font_size_override("font_size", 12)
+		vc.add_child(title_l)
+
+		var brow := HBoxContainer.new()
+		brow.add_theme_constant_override("separation", 4)
+		vc.add_child(brow)
+		var pv := Button.new()
+		pv.text = "Load/Preview"
+		pv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		pv.add_theme_font_size_override("font_size", 11)
+		pv.pressed.connect(func() -> void: _garage_select_saved_slot(sid))
+		brow.add_child(pv)
+
+		var sp := Button.new()
+		sp.text = "Spawn"
+		sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		sp.add_theme_font_size_override("font_size", 11)
+		sp.pressed.connect(func() -> void:
+			_garage_select_saved_slot(sid)
+			_garage_spawn_current_build())
+		brow.add_child(sp)
+
+		var dl := Button.new()
+		dl.text = "X"
+		dl.add_theme_font_size_override("font_size", 11)
+		dl.pressed.connect(func() -> void:
+			for k: int in range(_garage_builds.size() - 1, -1, -1):
+				if str(_garage_builds[k].get("id", "")) == sid:
+					_garage_builds.remove_at(k)
+			if _garage_sel_slot_id == sid:
+				_garage_sel_slot_id = ""
+			_save_garage_builds()
+			_garage_rebuild_slots_ui())
+		brow.add_child(dl)
+
+
+func _garage_select_saved_slot(sid: String) -> void:
+	for row: Dictionary in _garage_builds:
+		if str(row.get("id", "")) == sid:
+			var b: Dictionary = row.get("build", {}) as Dictionary
+			_garage_sel_slot_id = sid
+			_garage_linked_veh_id = 0
+			_garage_colors = (b.get("colors", {}) as Dictionary).duplicate(true)
+			_garage_clean_car = bool(b.get("clean", false))
+			_garage_preview_attached = (b.get("attached", []) as Array).duplicate(true)
+			_garage_saved_tuning = (b.get("tuning", {}) as Dictionary).duplicate(true)
+			_garage_saved_nos_dial = float(b.get("nos_dial", 0.60))
+			if is_instance_valid(_garage_save_name):
+				_garage_save_name.text = str(b.get("name", ""))
+			_sync_garage_color_controls()
+			_garage_rebuild_slots_ui()
+			var sp := str(b.get("scene", ""))
+			var ml := str(b.get("model_label", "Vehicle"))
+			_garage_show_preview_entry({"label": ml, "scene": sp, "what": load(sp) if sp != "" and ResourceLoader.exists(sp) else null})
+			return
+
+
+func _garage_spawn_current_build() -> void:
+	if not _in_world():
+		_toast("Start or load a game world first!")
+		return
+	if _garage_sel_entry.is_empty():
+		_toast("Select a car or saved build first!")
+		return
+	var t := _tools()
+	if t == null or not t.has_method("spawn_thing"):
+		_toast("Spawning is unavailable right now")
+		return
+	var w: Variant = _garage_sel_entry.get("what")
+	if w == null:
+		var sp := str(_garage_sel_entry.get("scene", ""))
+		if sp != "" and ResourceLoader.exists(sp):
+			w = load(sp)
+	if w == null:
+		_toast("Could not load vehicle scene")
+		return
+	var spawned: Variant = t.call("spawn_thing", w)
+	if not (spawned is Node) or not is_instance_valid(spawned as Object):
+		_toast("Failed to spawn vehicle")
+		return
+	var new_v := spawned as Node
+	var cols_copy := _garage_colors.duplicate(true)
+	var clean_copy := _garage_clean_car
+	var att_copy := _garage_preview_attached.duplicate(true)
+	var tune_copy := _garage_saved_tuning.duplicate(true)
+	var dial_copy := _garage_saved_nos_dial
+	_garage_apply_spawned_build(new_v, cols_copy, tune_copy, dial_copy, att_copy, clean_copy)
+	_target = new_v
+	_toast("Spawned %s with %d attached item(s)!" % [str(_garage_sel_entry.get("label", "Vehicle")), att_copy.size()])
+
+
+func _garage_apply_spawned_build(new_v: Node, cols: Dictionary, tune: Dictionary, nos_dial: float, attached_list: Array, clean_car: bool = false) -> void:
+	if not is_instance_valid(new_v):
+		return
+	if clean_car:
+		_clean_vehicle_rust_and_dirt(new_v)
+	_apply_garage_colors_to_vehicle(new_v, cols)
+	var _finish_visual := func() -> void:
+		if is_instance_valid(new_v):
+			if clean_car:
+				_clean_vehicle_rust_and_dirt(new_v)
+			_apply_garage_colors_to_vehicle(new_v, cols)
+	_finish_visual.call_deferred()
+	if not tune.is_empty():
+		_base_of(new_v)
+		if tune.get("mult") is Dictionary and not (tune["mult"] as Dictionary).is_empty():
+			new_v.set_meta(META_MULT, (tune["mult"] as Dictionary).duplicate(true))
+		if tune.get("gear_mult") is Dictionary and not (tune["gear_mult"] as Dictionary).is_empty():
+			new_v.set_meta(META_GEAR_MULT, (tune["gear_mult"] as Dictionary).duplicate(true))
+		var gc := int(tune.get("gear_count", 0))
+		if gc > 0:
+			_set_vehicle_gear_count(new_v, gc)
+		if tune.get("custom_ratios") is Array and not (tune["custom_ratios"] as Array).is_empty():
+			new_v.set_meta(META_CUSTOM_RATIOS, (tune["custom_ratios"] as Array).duplicate(true))
+		_apply_tuning(new_v)
+	var t := _tools()
+	var scene := get_tree().current_scene
+	if scene == null or t == null or not t.has_method("spawn_thing"):
+		return
+	for item_v: Variant in attached_list:
+		if not (item_v is Dictionary):
+			continue
+		var rec := item_v as Dictionary
+		var p: Node3D = null
+		var kind := str(rec.get("kind", ""))
+		if kind == "mod:nos_bottle":
+			var lq: Variant = rec.get("liquid", {})
+			var amt := float((lq as Dictionary).get("amount", NOS_BOTTLE_CAP)) if lq is Dictionary else NOS_BOTTLE_CAP
+			p = t.call("spawn_thing", Callable(self, "_create_nos_bottle_node").bind(amt, float(rec.get("nos_dial", nos_dial)))) as Node3D
+		elif kind == "mod:digital_dash":
+			p = t.call("spawn_thing", Callable(self, "_create_digital_dash_node")) as Node3D
+			if is_instance_valid(p):
+				p.set_meta(&"tldmm_dash_want_on", bool(rec.get("dash_want_on", true)))
+				_refresh_digital_dash(p)
+		elif kind == "mod:light":
+			var lk := str(rec.get("light_kind", "spot_light"))
+			p = t.call("spawn_thing", Callable(self, "_create_mod_light_node").bind(lk)) as Node3D
+			if is_instance_valid(p):
+				if rec.get("light_color") is Color:
+					p.set_meta(&"tldmm_light_color", rec["light_color"])
+				p.set_meta(&"tldmm_light_brightness", float(rec.get("light_brightness", 1.0)))
+				p.set_meta(&"tldmm_light_want_on", bool(rec.get("light_want_on", false)))
+				_refresh_mod_light(p)
+		elif kind == "mod:safe":
+			p = t.call("spawn_thing", Callable(self, "_create_mod_safe_node").bind(str(rec.get("safe_kind", "safe_medium")))) as Node3D
+		elif kind == "vanilla:part":
+			var pt_type := str(rec.get("part_type", ""))
+			if pt_type != "":
+				p = t.call("spawn_thing", {"scene": "res://addons/tld_items/car01_part.tscn", "data": {"type": pt_type, "color": rec.get("part_color", Color.WHITE)}}) as Node3D
+		else:
+			var sp := str(rec.get("scene", ""))
+			var lbl := str(rec.get("label", ""))
+			var matched_what: Variant = null
+			for s_e: Dictionary in _all:
+				var sw: Variant = s_e.get("what")
+				if sp != "" and sw is PackedScene and (sw as PackedScene).resource_path == sp:
+					matched_what = sw
+					break
+				if sp != "" and sw is Dictionary and str((sw as Dictionary).get("scene", "")) == sp:
+					matched_what = sw
+					break
+				if lbl != "" and str(s_e.get("label", "")) == lbl:
+					matched_what = sw
+					break
+			if matched_what != null:
+				p = t.call("spawn_thing", matched_what) as Node3D
+			elif sp != "" and ResourceLoader.exists(sp):
+				var res: Variant = load(sp)
+				if res is PackedScene:
+					var tmp_test := (res as PackedScene).instantiate()
+					var is_rb := tmp_test is RigidBody3D
+					tmp_test.free()
+					if is_rb:
+						p = t.call("spawn_thing", res) as Node3D
+					else:
+						var maker := load("res://addons/tld_items/tld_start_items.gd") as GDScript
+						if maker:
+							var raw := (res as PackedScene).instantiate() as Node3D
+							scene.add_child(raw)
+							var mp: Variant = maker.call("make_prop", scene, raw, lbl if lbl != "" else "GarageItem")
+							if mp is Node3D:
+								p = mp as Node3D
+		if not is_instance_valid(p):
+			continue
+		if rec.has("liquid") and rec["liquid"] is Dictionary:
+			var lqd := (rec["liquid"] as Dictionary).duplicate(true)
+			p.set_meta(&"liquid", lqd)
+			_sync_spawned_liquid_deferred.call_deferred(p, lqd)
+		if rec.has("fl_on"):
+			p.set_meta(&"fl_on", bool(rec["fl_on"]))
+			var flw := p.get_node_or_null(^"FlashlightWorks")
+			if flw and flw.has_method("_set_on"):
+				flw.call("_set_on", bool(rec["fl_on"]))
+		var att := p.get_node_or_null(^"Attachable")
+		if att == null:
+			if _attach_script_cache == null and ResourceLoader.exists(ATTACHABLE_SCRIPT):
+				_attach_script_cache = load(ATTACHABLE_SCRIPT) as GDScript
+			if _attach_script_cache != null:
+				att = _attach_script_cache.new()
+				p.add_child(att)
+		if att != null:
+			att.set("rigid", bool(rec.get("rigid", true)))
+			att.set("sits", bool(rec.get("sits", false)))
+			att.set("hang_at", rec.get("hang_at", Vector3.ZERO))
+			var rel_p := str(rec.get("target_rel", "."))
+			var tgt_n: Node3D = new_v.get_node_or_null(NodePath(rel_p)) as Node3D if rel_p != "." and rel_p != "" else new_v as Node3D
+			if tgt_n == null or not is_instance_valid(tgt_n):
+				tgt_n = new_v as Node3D
+			var pt_v: Variant = rec.get("point", Vector3.ZERO)
+			var lb_v: Variant = rec.get("local_basis", Basis.IDENTITY)
+			var pt: Vector3 = pt_v as Vector3 if pt_v is Vector3 else Vector3.ZERO
+			var lb: Basis = lb_v as Basis if lb_v is Basis else Basis.IDENTITY
+			var tpath := str(scene.get_path_to(tgt_n))
+			att.call("_attach", tpath, pt, tgt_n.global_basis.orthonormalized() * lb)
+			att.set("_local_basis", lb)
+	_sync_attached_bodies(true)
+	_set_vehicle_nos_dial(new_v, nos_dial)
+
+
+# ==================================================================
+# MODDED ITEMS: 4 ATTACHABLE ARMORED SAFES WITH INTERIOR PHYSLOCK
+# ==================================================================
+
+func _make_mod_safe_icon_tex(kind: String) -> Texture2D:
+	if _safe_icon_cache.has(kind):
+		return _safe_icon_cache[kind] as Texture2D
+	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var sdef: Array = MOD_SAFE_DEFS.get(kind, MOD_SAFE_DEFS["safe_medium"]) as Array
+	var base_c := (sdef[4] as Color).lightened(0.08)
+	var x0 := 18
+	var x1 := 46
+	var y0 := 18
+	var y1 := 46
+	if kind == "safe_medium":
+		x0 = 14; x1 = 50; y0 = 14; y1 = 50
+	elif kind == "safe_large":
+		x0 = 7; x1 = 57; y0 = 19; y1 = 47
+	elif kind == "safe_huge":
+		x0 = 5; x1 = 59; y0 = 15; y1 = 51
+	for y in range(y0, y1):
+		for x in range(x0, x1):
+			var border := (x <= x0 + 2 or x >= x1 - 3 or y <= y0 + 2 or y >= y1 - 3)
+			var inner_rim := (x == x0 + 5 or x == x1 - 6 or y == y0 + 5 or y == y1 - 6) and (x >= x0 + 5 and x <= x1 - 6 and y >= y0 + 5 and y <= y1 - 6)
+			var col := base_c.darkened(0.35) if border else (base_c.darkened(0.18) if inner_rim else base_c)
+			var cx := (x0 + x1) / 2 + 4
+			var cy := (y0 + y1) / 2
+			if Vector2(x - cx, y - cy).length() <= 5.5:
+				col = Color("#D6DCE6")
+			elif x <= x0 + 4 and (y in [y0 + 7, y0 + 8, y1 - 8, y1 - 9]):
+				col = Color("#C99E38")
+			img.set_pixel(x, y, col)
+	var tex := ImageTexture.create_from_image(img)
+	_safe_icon_cache[kind] = tex
+	return tex
+
+
+func _create_mod_safe_node(kind: String = "safe_medium") -> RigidBody3D:
+	if not MOD_SAFE_DEFS.has(kind):
+		kind = "safe_medium"
+	var sdef: Array = MOD_SAFE_DEFS[kind] as Array
+	var label_name := str(sdef[0])
+	var sz := sdef[1] as Vector3
+	var wt := float(sdef[2])
+	var mass_kg := float(sdef[3])
+	var body_col := sdef[4] as Color
+
+	var lay_scr: Variant = load("res://addons/alapok_core/layers.gd")
+	var p_layer: int = (int(lay_scr.get("PROPS")) | int(lay_scr.get("INTERACT"))) if lay_scr else (2 | 8)
+	var p_mask: int = (int(lay_scr.get("WORLD")) | int(lay_scr.get("PROPS")) | int(lay_scr.get("CHARACTERS")) | int(lay_scr.get("VEHICLES"))) if lay_scr else (1 | 2 | 4 | 16)
+
+	var W := sz.x
+	var H := sz.y
+	var D := sz.z
+	var inner_w := maxf(W - 2.0 * wt, 0.10)
+	var inner_h := maxf(H - 2.0 * wt, 0.10)
+	var inner_d := maxf(D - 2.0 * wt, 0.10)
+	var inner_box := AABB(
+		Vector3(-inner_w * 0.5 + 0.008, -inner_h * 0.5 + 0.008, -D * 0.5 + wt + 0.008),
+		Vector3(maxf(inner_w - 0.016, 0.06), maxf(inner_h - 0.016, 0.06), maxf(inner_d - 0.016, 0.06)))
+
+	var body := RigidBody3D.new()
+	body.name = "ModSafe_%s_%d" % [kind, Time.get_ticks_usec()]
+	body.mass = mass_kg
+	body.continuous_cd = true
+	body.collision_layer = p_layer
+	body.collision_mask = p_mask
+	body.set_meta(&"loose_layers", [p_layer, p_mask])
+	body.set_meta(&"tld_made", ["mod://" + kind, label_name])
+	body.set_meta(&"display_name", label_name)
+	body.set_meta(&"tldmm_safe_kind", kind)
+	body.set_meta(&"tldmm_safe_box", inner_box)
+	body.add_to_group(&"saveable")
+	body.add_to_group(&"tldmm_mod_safe")
+
+	var m_steel := StandardMaterial3D.new()
+	m_steel.albedo_color = body_col
+	m_steel.metallic = 0.65
+	m_steel.roughness = 0.36
+
+	var m_trim := StandardMaterial3D.new()
+	m_trim.albedo_color = body_col.darkened(0.32)
+	m_trim.metallic = 0.72
+	m_trim.roughness = 0.42
+
+	var m_liner := StandardMaterial3D.new()
+	m_liner.albedo_color = Color("#1A1E24")
+	m_liner.roughness = 0.75
+	m_liner.metallic = 0.15
+
+	var m_chrome := StandardMaterial3D.new()
+	m_chrome.albedo_color = Color("#D6DCE6")
+	m_chrome.metallic = 0.90
+	m_chrome.roughness = 0.18
+
+	var m_brass := StandardMaterial3D.new()
+	m_brass.albedo_color = Color("#C99E38")
+	m_brass.metallic = 0.85
+	m_brass.roughness = 0.25
+
+	# 5 solid armored walls (floor, ceiling, left, right, back) with physics shapes + meshes
+	var walls: Array[Array] = [
+		[Vector3(W, wt, D), Vector3(0.0, -H * 0.5 + wt * 0.5, 0.0), m_steel],
+		[Vector3(W, wt, D), Vector3(0.0, H * 0.5 - wt * 0.5, 0.0), m_steel],
+		[Vector3(wt, inner_h, D), Vector3(-W * 0.5 + wt * 0.5, 0.0, 0.0), m_steel],
+		[Vector3(wt, inner_h, D), Vector3(W * 0.5 - wt * 0.5, 0.0, 0.0), m_steel],
+		[Vector3(inner_w, inner_h, wt), Vector3(0.0, 0.0, D * 0.5 - wt * 0.5), m_steel],
+	]
+	for w_def: Array in walls:
+		var wsz := w_def[0] as Vector3
+		var wpos := w_def[1] as Vector3
+		var wmat := w_def[2] as Material
+		var cs := CollisionShape3D.new()
+		var bs := BoxShape3D.new()
+		bs.size = wsz
+		cs.shape = bs
+		cs.position = wpos
+		body.add_child(cs)
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = wsz
+		mi.mesh = bm
+		mi.material_override = wmat
+		mi.position = wpos
+		body.add_child(mi)
+
+	# Dark interior felt/liner pad inside the safe bottom
+	var pad := MeshInstance3D.new()
+	var pm := BoxMesh.new()
+	pm.size = Vector3(inner_w - 0.008, 0.008, inner_d - 0.008)
+	pad.mesh = pm
+	pad.material_override = m_liner
+	pad.position = Vector3(0.0, -H * 0.5 + wt + 0.004, 0.0)
+	body.add_child(pad)
+
+	# Hinged Steel Vault Door on -Z face (left side-hinge pivot "SafeDoorRot" so tld_lid treats it as a horizontal door!)
+	var hinge_x := -W * 0.5 + wt
+	var door_z := -D * 0.5 + wt * 0.5
+	var door_rot := Node3D.new()
+	door_rot.name = "SafeDoorRot"
+	door_rot.position = Vector3(hinge_x, 0.0, door_z)
+	body.add_child(door_rot)
+
+	var door_slab := MeshInstance3D.new()
+	var dsm := BoxMesh.new()
+	dsm.size = Vector3(inner_w, inner_h, wt)
+	door_slab.mesh = dsm
+	door_slab.material_override = m_trim
+	door_slab.position = Vector3(inner_w * 0.5, 0.0, 0.0)
+	door_rot.add_child(door_slab)
+
+	# Vault wheel handle + dial on front of door
+	var dial_x := inner_w * 0.68
+	var dial := MeshInstance3D.new()
+	var dm := CylinderMesh.new()
+	dm.top_radius = clampf(minf(inner_w, inner_h) * 0.14, 0.018, 0.048)
+	dm.bottom_radius = dm.top_radius
+	dm.height = 0.016
+	dial.mesh = dm
+	dial.material_override = m_chrome
+	dial.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	dial.position = Vector3(dial_x, clampf(inner_h * 0.16, 0.02, 0.07), -wt * 0.5 - 0.007)
+	door_rot.add_child(dial)
+
+	var wheel_hub := MeshInstance3D.new()
+	var whm := CylinderMesh.new()
+	whm.top_radius = dm.top_radius * 0.7
+	whm.bottom_radius = dm.top_radius * 0.7
+	whm.height = 0.024
+	wheel_hub.mesh = whm
+	wheel_hub.material_override = m_chrome
+	wheel_hub.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	wheel_hub.position = Vector3(dial_x, -clampf(inner_h * 0.14, 0.02, 0.06), -wt * 0.5 - 0.012)
+	door_rot.add_child(wheel_hub)
+
+	var spoke_len := dm.top_radius * 2.6
+	for ang_d: float in [0.0, 60.0, 120.0]:
+		var spk := MeshInstance3D.new()
+		var spkm := BoxMesh.new()
+		spkm.size = Vector3(spoke_len, 0.007, 0.007)
+		spk.mesh = spkm
+		spk.material_override = m_chrome
+		spk.rotation_degrees = Vector3(0.0, 0.0, ang_d)
+		spk.position = Vector3(dial_x, wheel_hub.position.y, -wt * 0.5 - 0.021)
+		door_rot.add_child(spk)
+
+	for hy_k: float in [-0.30, 0.30]:
+		var hng := MeshInstance3D.new()
+		var hm := CylinderMesh.new()
+		hm.top_radius = 0.009
+		hm.bottom_radius = 0.009
+		hm.height = clampf(inner_h * 0.18, 0.03, 0.08)
+		hng.mesh = hm
+		hng.material_override = m_brass
+		hng.position = Vector3(0.0, inner_h * hy_k, -wt * 0.5 - 0.005)
+		door_rot.add_child(hng)
+
+	# Door CollisionShape3D tagged with &"lid" so tld_lid.gd opens/closes physics shape smoothly
+	var door_cs := CollisionShape3D.new()
+	door_cs.name = "SafeDoorCol"
+	var door_bs := BoxShape3D.new()
+	door_bs.size = Vector3(inner_w, inner_h, wt)
+	door_cs.shape = door_bs
+	door_cs.position = Vector3(0.0, 0.0, door_z)
+	door_cs.set_meta(&"lid", "SafeDoorRot")
+	body.add_child(door_cs)
+
+	var att_scr: Variant = load(ATTACHABLE_SCRIPT)
+	if att_scr is Script:
+		var att: Node = (att_scr as Script).new() as Node
+		if att != null:
+			att.set("rigid", true)
+			att.set("sits", false)
+			body.add_child(att)
+
+	var lid_scr: Variant = load("res://addons/tld_items/tld_lid.gd")
+	if lid_scr is Script:
+		var lid_n := Node3D.new()
+		lid_n.name = "SafeLid"
+		lid_n.set_script(lid_scr)
+		body.add_child(lid_n)
+		lid_n.call("setup", body, "SafeDoorRot")
+		lid_n.set("_axis", Vector3.UP)
+
+	return body
+
+
+func _safe_park_item(safe: RigidBody3D, item: RigidBody3D, veh: Node = null) -> void:
+	if not is_instance_valid(safe) or not is_instance_valid(item):
+		return
+	var sid := safe.get_instance_id()
+	var iid := item.get_instance_id()
+	if not _safe_riding.has(sid):
+		_safe_riding[sid] = {}
+	var map := _safe_riding[sid] as Dictionary
+	var rel_xf := safe.global_transform.affine_inverse() * item.global_transform
+	if not item.has_meta(&"tldmm_safe_interp"):
+		item.set_meta(&"tldmm_safe_interp", int(item.physics_interpolation_mode))
+	item.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	item.linear_velocity = Vector3.ZERO
+	item.angular_velocity = Vector3.ZERO
+	item.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
+	item.freeze = true
+	item.set_meta(&"carry_frozen", true)
+	item.set_meta(&"parked_in", safe)
+	item.set_meta(&"tldmm_in_safe", sid)
+	item.add_collision_exception_with(safe)
+	if is_instance_valid(veh) and veh is PhysicsBody3D:
+		item.add_collision_exception_with(veh as PhysicsBody3D)
+		item.set_meta(&"tldmm_safe_veh", veh.get_instance_id())
+	map[iid] = [item, rel_xf]
+
+
+func _safe_unpark_item(safe: Node, item: RigidBody3D) -> void:
+	var sid := safe.get_instance_id() if is_instance_valid(safe) else 0
+	var iid := item.get_instance_id() if is_instance_valid(item) else 0
+	if sid != 0 and _safe_riding.has(sid):
+		(_safe_riding[sid] as Dictionary).erase(iid)
+	if not is_instance_valid(item):
+		return
+	item.remove_meta(&"tldmm_in_safe")
+	item.remove_meta(&"parked_in")
+	item.remove_meta(&"carry_frozen")
+	if is_instance_valid(safe) and safe is PhysicsBody3D:
+		item.remove_collision_exception_with(safe as PhysicsBody3D)
+	if item.has_meta(&"tldmm_safe_veh"):
+		var vo := instance_from_id(int(item.get_meta(&"tldmm_safe_veh")))
+		item.remove_meta(&"tldmm_safe_veh")
+		if is_instance_valid(vo) and vo is PhysicsBody3D:
+			item.remove_collision_exception_with(vo as PhysicsBody3D)
+	if item.has_meta(&"tldmm_safe_interp"):
+		var pm := int(item.get_meta(&"tldmm_safe_interp"))
+		item.remove_meta(&"tldmm_safe_interp")
+		if not item.has_meta(&"carried_by"):
+			item.physics_interpolation_mode = pm as Node.PhysicsInterpolationMode
+			item.reset_physics_interpolation()
+	if not item.has_meta(&"carried_by") and not item.has_meta(&"attached_to") and not bool(item.get_meta(&"carried_fixed", false)):
+		item.freeze = false
+		item.sleeping = false
+
+
+func _sync_safe_cargo(interpolated: bool) -> void:
+	var safes_by_id := {}
+	for s_v in get_tree().get_nodes_in_group(&"tldmm_mod_safe"):
+		if is_instance_valid(s_v) and s_v is RigidBody3D:
+			safes_by_id[(s_v as Node).get_instance_id()] = s_v
+
+	for sid_v: Variant in _safe_riding.keys():
+		var sid := int(sid_v)
+		var map := _safe_riding[sid_v] as Dictionary
+		var s_obj: Variant = safes_by_id.get(sid)
+		if s_obj == null or not is_instance_valid(s_obj as Object) or not (s_obj as Node).is_inside_tree():
+			for iid_v: Variant in map.keys():
+				var row := map[iid_v] as Array
+				if is_instance_valid(row[0] as Object) and row[0] is RigidBody3D:
+					_safe_unpark_item(null, row[0] as RigidBody3D)
+			_safe_riding.erase(sid_v)
+			continue
+		var safe := s_obj as RigidBody3D
+		var safe_xf := safe.global_transform
+		if interpolated and not safe.has_meta(&"attached_to") and safe.is_physics_interpolated_and_enabled():
+			safe_xf = safe.get_global_transform_interpolated()
+		var inner_box: AABB = safe.get_meta(&"tldmm_safe_box", AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 0.4))) as AABB
+		for iid_v: Variant in map.keys():
+			var row := map[iid_v] as Array
+			var item_v: Variant = row[0]
+			if not (item_v is RigidBody3D) or not is_instance_valid(item_v as Object) or not (item_v as Node).is_inside_tree():
+				map.erase(iid_v)
+				continue
+			var item := item_v as RigidBody3D
+			if item.has_meta(&"carried_by") or item.has_meta(&"attached_to") or not item.freeze:
+				_safe_unpark_item(safe, item)
+				continue
+			var rel_xf := row[1] as Transform3D
+			if not inner_box.grow(0.18).has_point(rel_xf.origin):
+				_safe_unpark_item(safe, item)
+				continue
+			item.global_transform = safe_xf * rel_xf
+
+
+func _tick_safe_cargo(dt: float) -> void:
+	_sync_safe_cargo(false)
+	_safe_scan_t -= dt
+	if _safe_scan_t > 0.0:
+		return
+	_safe_scan_t = 0.10
+
+	var lay_scr: Variant = load("res://addons/alapok_core/layers.gd")
+	var props_mask: int = int(lay_scr.get("PROPS")) if lay_scr else 2
+
+	for s_v in get_tree().get_nodes_in_group(&"tldmm_mod_safe"):
+		if not is_instance_valid(s_v) or not (s_v is RigidBody3D) or not (s_v as Node).is_inside_tree():
+			continue
+		var safe := s_v as RigidBody3D
+		if safe.has_meta(&"carried_by"):
+			continue
+		var w3d := safe.get_world_3d()
+		if w3d == null:
+			continue
+		var sid := safe.get_instance_id()
+		if not _safe_resting.has(sid):
+			_safe_resting[sid] = {}
+		var rest_map := _safe_resting[sid] as Dictionary
+		var ride_map: Dictionary = _safe_riding.get(sid, {}) as Dictionary
+
+		var inner_box: AABB = safe.get_meta(&"tldmm_safe_box", AABB(Vector3(-0.2, -0.2, -0.2), Vector3(0.4, 0.4, 0.4))) as AABB
+		var q := PhysicsShapeQueryParameters3D.new()
+		var bsh := BoxShape3D.new()
+		bsh.size = inner_box.size
+		q.shape = bsh
+		q.transform = safe.global_transform * Transform3D(Basis(), inner_box.get_center())
+		q.collision_mask = props_mask
+
+		var lid := safe.get_node_or_null(^"SafeLid")
+		var door_amt := float(lid.get("_amount")) if lid != null else 0.0
+		var veh := _attached_vehicle_of_prop(safe)
+		var safe_vel := safe.linear_velocity
+		if veh != null and veh.has_method("point_velocity"):
+			safe_vel = veh.call("point_velocity", safe.global_position) as Vector3
+
+		var seen := {}
+		for r: Variant in w3d.direct_space_state.intersect_shape(q, 24):
+			if not (r is Dictionary):
+				continue
+			var b_v: Variant = (r as Dictionary).get("collider")
+			if not (b_v is RigidBody3D):
+				continue
+			var b := b_v as RigidBody3D
+			if b == safe or b.is_class("Vehicle") or b.freeze or b.mass > 150.0:
+				continue
+			if b.has_meta(&"carried_by") or b.has_meta(&"attached_to") or b.has_meta(&"no_cargo") or b.has_meta(&"never_parked"):
+				continue
+			if not inner_box.grow(0.04).has_point(safe.to_local(b.global_position)):
+				continue
+			var bid := b.get_instance_id()
+			if ride_map.has(bid):
+				continue
+			seen[bid] = true
+			var rel_spd := (b.linear_velocity - safe_vel).length()
+			if door_amt < 0.25 or rel_spd < 1.8:
+				var acc := float(rest_map.get(bid, 0.0)) + 0.10
+				rest_map[bid] = acc
+				if door_amt < 0.25 or acc >= 0.25:
+					_safe_park_item(safe, b, veh)
+					rest_map.erase(bid)
+			else:
+				rest_map[bid] = 0.0
+
+		for bid_v: Variant in rest_map.keys():
+			if not seen.has(bid_v):
+				rest_map.erase(bid_v)
 
 
 
