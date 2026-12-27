@@ -1,5 +1,51 @@
 # Changelog
 
+## v1.1.0
+
+### Double Blue EV Battery, Electric Motor & Daytime Solar Panels
+- **Double EV Battery (`ev_battery`, `mod/tldmm_parts.gd`):**
+  - Added a longer, rugged blue-topped heavy battery (`Double EV Battery`) holding **2× capacity** that mounts cleanly into any vehicle's battery bay and swaps back out cleanly.
+  - Normal accessories draw half the percentage per second (`2×` longevity), `[E]` terminal inspection shows `EV Battery (2x): X %`, and custom HUD icons show it in your pockets/inventory.
+- **Electric Traction Motor (`ev_motor`, `mod/tldmm_parts.gd`):**
+  - Added a TLD-styled finned aluminum & HV-orange **Electric Motor** that mounts directly into any vehicle's engine bay (`VehicleMount`).
+  - Runs strictly on battery power (never burns tank fuel or stalls with empty/wrong fuel): runs ~**5 minutes** at max speed/RPM on a normal red battery and ~**15 minutes** on the Double Blue EV Battery (synergy efficiency bonus).
+  - Completely silent at **30 km/h and above** (`>= 30 km/h`), with a soft low-speed EV hum strictly under **30 km/h**; full NOS bottle compatibility still applies.
+- **Attachable Solar Panels (`solar_panel`):**
+  - Added an attachable photovoltaic **Solar Panel** (`[G]` to mount on any car roof, hood, or body) that charges the vehicle's mounted battery automatically during daylight (`DayNight` sky awareness, stacks with multiple panels, live LED indicator + Digital Dash `SOL` status).
+- **World Loot, Save/Load & Garage Support:**
+  - Added Modded Items cards, 3D previews, pocket icons, building loot spawns, Garage attachment capture/respawn, and save/load support for all 3 new items.
+
+## v1.0.1
+
+### Surface-Flush Attachment, Safe Collision & Safe Cargo Fixes
+- **Flush-on-Material Attachment (`_try_attach_to_opening_on_grab()`, `_refine_attach_surface_hit()`, `_attach_surface_extent()`):**
+  - Removed `Layers.VEHICLE_CARGO` from the attachment aim raycast so invisible cargo bounding boxes no longer intercept mounts away from the vehicle body.
+  - Refined attachment aim hits directly onto visible `MeshInstance3D` surface triangles (`_refine_attach_surface_hit`) and computed held item extents from visible `MeshInstance3D` geometry rather than oversized physics hulls, embedding items slightly (`5–12 mm`) right onto the struck material with zero visible floating gap.
+- **Solid Armored Safe Walls & Attached Collision (`_create_mod_safe_node()`, `_sync_attached_bodies()`):**
+  - Preserved `Layers.PROPS | Layers.INTERACT` collision layers on Safes when attached to vehicles (with a collision exception for the parent vehicle), fixing items passing straight through attached Safe walls and backs.
+  - Increased Safe armored wall & door collider/mesh thickness (`3.6–4.8 cm`) so carried and dropped items no longer tunnel through Safe sides or backs.
+- **Safe Pickup / Drop Freeze Timing (`_sync_safe_cargo()`, `_tick_safe_cargo()`):**
+  - Increased the post-drop physlock settle delay from `0.25 s` to `1.25 s` (`SAFE_FREEZE_DELAY`) and removed the instant-freeze shortcut, while unparking immediately and resetting the timer whenever an item is picked up (`carried_by`), grabbed (`grabbed_by`), or held so items never freeze in your hand.
+- **Safe Cargo Save/Load Persistence (`_collect_save_state()`, `_restore_save_state()`, `_tick_pending_safe_cargo()`):**
+  - Fixed a bug where Safe cargo saved the item node reference instead of its `Transform3D` (`rel_xf`), also captured loose unfrozen items resting inside a Safe, restored unattached Safes using `FloatingOrigin`, and added multi-frame deferred resolution plus fallback respawning so items stored inside Safes reliably return intact across saves.
+
+## v1.0.0
+
+### New Game Update Compatibility & Enhanced Manual Shifting
+- **New TLD Update Compatibility (`tld_gearshift.gd`, `tld_attachable.gd`):**
+  - Updated **Enhanced Manual Shifting** (`Enhanced Shifter` tab) to cleanly coexist with the game's newly added built-in button shifting (`Settings -> Controls -> Gears -> Manual (clutch)`): enabling **Enhanced Manual Shifting** now takes clean control of `by_hand`, `pedals_apart`, and `shift` without triggering vanilla clutch auto-stalls, while disabling it leaves the game's native automatic and button-clutch shifting 100% untouched.
+  - Updated rigid attachment interpolation tracking (`_sync_attached_bodies()`) to respect the game's new `own_interp` metadata so detaching items always restores physics interpolation cleanly.
+- **Rebranded as "Enhanced Manual Shifting":** Clarified descriptions and status readouts across the tab and HUD to distinguish the mouse-guided H-pattern Shifter Ball UI (1–10 gears) from the game's default button shifting.
+
+### Redesigned Menu UI & Layout Fixes
+- **Zero Overflow / Crisp Layout:** Fixed right-edge horizontal clipping on `Attach & Tools` and other tabs (`clip_contents`, smart text wrapping across all section cards, buttons, and dropdowns).
+- **Outgoing Toggle Cards & Action Buttons:** Replaced plain small checkboxes with modern rounded card sections, bright accent **ON/OFF** pill toggles, simplified concise descriptions, and styled rounded action buttons.
+- **Modded Items Catalog Cleanup:** Removed the redundant `Nitrogen Can (20 L Refill)` card from **Modded Items** (any Jerrycan, Fuel Can, or Barrel spawned from **Spawner** already lets you select `Nitrogen (NOS)` fluid directly). Removed stray `saveable` group tags on procedural modded items so Godot's save system no longer logs warnings on autosave.
+
+### Live Console Tab & Startup-Replaced Session Log
+- **New `Console` Tab:** Displays live Godot engine, game, and mod errors, warnings, and diagnostic logs color-coded by severity with filter pills (`Errors`, `Warnings`, `Mod`, `Game/Info`), live search, error-count badge on the tab title, **Copy All**, **Clear**, and **Open Log Folder**.
+- **Startup-Replaced Log File:** Writes session logs to `%APPDATA%\TLD\mods\tldmm_console.log` using Godot 4.8's `Logger` + `user://logs/godot.log` tailing, automatically replacing the file fresh on every new game startup.
+
 ## v0.9.7
 
 ### Persistent Ignition State When Exiting / Entering Vehicles

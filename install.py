@@ -121,6 +121,9 @@ def do_install() -> None:
     os.makedirs(mods_dir, exist_ok=True)
     dst = os.path.join(mods_dir, "mod_menu.gd")
     shutil.copy2(src, dst)
+    parts_src = os.path.join(here, "mod", "tldmm_parts.gd")
+    if os.path.exists(parts_src):
+        shutil.copy2(parts_src, os.path.join(mods_dir, "tldmm_parts.gd"))
 
     cfg_path = os.path.join(user_dir, "override.cfg")
     update_override_cfg(cfg_path, install=True)
@@ -138,6 +141,9 @@ def do_uninstall() -> None:
 
     if os.path.exists(dst):
         os.remove(dst)
+    parts_dst = os.path.join(user_dir, "mods", "tldmm_parts.gd")
+    if os.path.exists(parts_dst):
+        os.remove(parts_dst)
     cfg_mod = os.path.join(user_dir, "mods", "mod_menu_config.cfg")
     if os.path.exists(cfg_mod):
         os.remove(cfg_mod)
