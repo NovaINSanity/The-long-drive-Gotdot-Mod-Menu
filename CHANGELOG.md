@@ -1,5 +1,57 @@
 # Changelog
 
+## v1.1.5
+
+### Compatibility Update for Latest *The Long Drive* Godot 4.8 Patch
+- **New `Things` (`World/Items`) Building & World Loot Compatibility (`_tick_world_runtime()`, `_is_building_loot_ready()`, `_spawn_bonus_loot_for_holder()`, `_maybe_spawn_nos_loot_in_building()`):**
+  - Updated roadside building loot multipliers (`> 1.0×` bonus loot) and modded world loot spawning (NOS bottles, Solar Panels, Digital Dash, EV Batteries, Lights, Safes) for the new `tld_buildings.gd` + `tld_things.gd` item-streaming architecture, which replaced per-building `Loot` child holders with `Building.meta("up")` and `World.new_item()`.
+  - Spawned modded world items now parent cleanly under the active world rather than streamable building subtrees, and per-building completion tracking (`tldmm_nos_done_j`, `tldmm_bonus_done_j`) prevents duplicate spawns when buildings unload and reload at distance.
+- **Separated Vehicle & Walking Input Actions (`_apply_manual_pre()`, `_tick_nos_physics_pre()`):**
+  - Updated Enhanced Manual Shifter and NOS forward thrust detection to read the game's new dedicated driving actions (`vehicle_throttle`, `vehicle_brake`, `vehicle_steer_left`, `vehicle_steer_right`, `vehicle_handbrake`) with clean fallback to walking actions.
+- **Trailer Support & Spawner Search Keywords (`_is_seat_collision_shape()`, `_fill()`):**
+  - Excluded hitchable trailers (`vclass == "trailer"` / `Trailer` node) from Interior No-Clip shape heuristics so trailer frames stay solid, and indexed the game's new `Menu.add_spawnable` alternate search `words` in the Mod Menu Spawner.
+
+## v1.1.4
+
+### Interior No-Clip Zero-Lag Fix & Inventory/Held Item Disappearance Fix
+- **Fixed Severe FPS Lag from Interior No-Clip (`_apply_seat_noclip()`, `_is_seat_collision_shape()`, `_shape_local_aabb()`):**
+  - Replaced per-frame `get_debug_mesh().get_aabb()` calls with direct primitive AABB math (`BoxShape3D`, `SphereShape3D`, `CapsuleShape3D`), cached both `true` and `false` shape classifications in `tldmm_is_seat_shape`, and cached each vehicle's matching `[src, ghost]` interior shape pairs so physics frames touch only those ~4–10 interior shapes when active and skip idle/disabled vehicles immediately.
+- **Fixed Modded & Non-Modded Items Disappearing in Inventory or While Held (`_protect_inventory_and_held_items()`, `_tick_mod_item_collision_sanity()`, `_sync_attached_bodies()`):**
+  - Fixed `_tick_mod_item_collision_sanity()` re-enabling active `collision_layer` bits on modded items while stowed in inventory pockets (`tld_slot_saved` / hidden).
+  - Kept all pocketed items (both modded and vanilla) awake (`keep_physics`, clearing stale `range_off` / `PROCESS_MODE_DISABLED`) and co-located with the player so walking/driving far away from where you pocketed them never orphans or disables them.
+  - Repaired any `[0, 0]` collision layer/mask entries captured inside `tld_slot_saved` during `CarryMode.FIXED` (`TAB`) -> pocket swaps so taking items back out never lets them fall through the ground, and immediately detached lingering `Attachable` components whenever an item is held or stowed so attached items are never yanked back out of your hand or pockets.
+
+## v1.1.3
+
+### Expanded Interior No-Clip (Steering Wheel & Center Beam)
+- **Steering Wheel, Column & Center Metal Beam No-Clip (`_is_seat_collision_shape()`, `_seat_noclip_check`):**
+  - Expanded **No-Clip Through Car Interior** (same saved toggle in **Attach & Tools**) to disable player-only (`Vehicle.ghost`) collision on the **steering wheel / steering column** (shapes near `SteeringPivot`, `"steer"`/`"kormany"`) and the **center metal beam / transmission tunnel** between the seats (`"tengely"`/`"tunnel"` plus unlabeled cabin centerline beams like `car01`'s `BodyShape37`) alongside seats and headrests—while keeping car floors, roofs, doors, outer body panels, and item collisions solid.
+
+## v1.1.2
+
+### Electric Motor Audio Fix, Glitch-Free EV Hum & Immediate Config Sync on Load
+- **Stopped Combustion Engine Audio on Electric Vehicles (`_get_vehicle_sounds_node()`, `_silence_combustion_sounds()`):**
+  - Fixed a node-path mismatch where TLD vehicles instantiate their sound controller under `"Sounds"` (rather than `"CarSounds"`), causing gas/diesel engine loops and starter/stop sounds to keep playing under an EV Motor.
+  - Now silences `"Sounds"` (and `"CarSounds"` fallback) `_idle`, `_rev`, `_starter`, and `_layer` streams + any custom `_own`/`_streams` combustion one-shots in both pre- and post-physics ticks while preserving tires, skids, brakes, doors, and horn audio, and cleanly restores original combustion streams if swapping back to a gas engine.
+- **Zero-Static Electric Motor Loop (`_get_ev_hum_stream()`, `_tick_ev_vehicle_audio()`):**
+  - Rebuilt the procedural EV hum at **44100 Hz** over a 4-second periodic buffer with **256 wrapped guard frames** before `loop_begin` and after `loop_end` so Godot's resampler never hits a boundary discontinuity, replaced harsh upper harmonics with a warm EV motor tone, disabled 3D doppler pitch spikes on `TLDMMEvHum`, smoothed speed/pitch/volume transitions, and added hysteresis around the 30 km/h cutoff.
+- **Immediate Settings Load, Sync & Persistence (`_sync_all_tabs_from_state()`, `_apply_persisted_runtime_prefs()`, `_set_pill_state()`):**
+  - Synced all Mod Menu tabs, toggle pills (`ON`/`OFF` visual state), sliders, hotkeys, accent theme, UI scale, HUD widgets, Seat No-Clip, and Modded Items state right at startup (`_ready()`) and on every `open()`.
+  - Hooked `Settings.defined` and world loads so non-persistent vanilla `DevTools` definitions (`dev/god_mode`, `dev/time_scale`) never overwrite your saved **God Mode** or **Game Speed** settings on boot, and ensured pending slider changes save automatically when closing the menu or quitting.
+
+## v1.1.1
+
+### Preview Scrolling, Seat No-Clip, EV Audio Fix & Solid Item Colliders
+- **Scrollable Preview Panels & Smooth 3D Viewport Zoom (`_spawner_right_scroll`, `_mod_right_scroll`):**
+  - Wrapped the right-side Preview & Storage panels in **Spawner** and **Modded Items** inside vertical `ScrollContainer`s so sliders, descriptions, `Qty`, and **Spawn** buttons are never clipped off the bottom edge and can be scrolled smoothly.
+  - Marked 3D viewport wheel-zoom and drag events as handled (`set_input_as_handled()`) across **Spawner**, **Modded Items**, and **Garage** so zooming inside any 3D preview box doesn't fight outer panel scrolling.
+- **No-Clip Through Car Seats Toggle (`_no_seat_collision`, Attach & Tools):**
+  - Added a persistent **No-Clip Through Car Seats** pill toggle under Player Tools: when ON, disables player-only (`Vehicle.ghost`) collision on vehicle seat shapes while keeping car floors, body hulls, and item/cargo seat collision 100% solid so crouching in and out of cars is effortless.
+- **Bulletproof Electric Motor Audio Silencing (`_silence_combustion_sounds()`, `_get_silent_wav()`):**
+  - Eliminated combustion engine audio leaking or playing alongside the EV Motor by replacing `CarSounds` engine streams with a 0-amplitude silent `AudioStreamWAV`, clamping `max_db = -80.0` in both pre- and post-physics ticks, muting spawned engine one-shots (`starter.ogg`/`stop.ogg`/`alap.ogg`/`motorsound.ogg`), and cleanly restoring original engine streams if swapping back to a gas engine.
+- **Solid Modded Item Collisions & Car Surface Stability:**
+  - Thickened thin colliders across **Solar Panel** (`7.2 cm` vertical flush collider), **Digital Dash** (`8.8 cm`), **Bar Light**, **Circle Light**, **Light Bulb**, and **Armored Safes** (`4.6–5.6 cm` walls), bridged the **Spotlight** stem with a cylinder collider so it has zero hollow gap, pre-sized **Double EV Battery** & **Electric Motor** bounds before scene insertion so spawning places them cleanly above surfaces, and restored `loose_layers` (`VEHICLES`) on detach so detached modded items never fall through cars.
+
 ## v1.1.0
 
 ### Double Blue EV Battery, Electric Motor & Daytime Solar Panels

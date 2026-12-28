@@ -16,7 +16,7 @@ extends CanvasLayer
 ##
 ## Loaded via %APPDATA%\TLD\override.cfg autoload — zero original game files modified.
 
-const VERSION := "1.1.0"
+const VERSION := "1.1.5"
 const CONFIG_PATH := "user://mods/mod_menu_config.cfg"
 const CONSOLE_LOG_PATH := "user://mods/tldmm_console.log"
 const WORLD_BIOMES_PATH := "user://mods/world_biomes.cfg"
@@ -762,6 +762,8 @@ var _attach_mode_opt: OptionButton
 var _attach_status: Label
 var _fix_bat_check: Button
 var _bat_status_lbl: Label
+var _no_seat_collision := false
+var _seat_noclip_check: Button
 var _del_check: Button
 var _del_rebind_btn: Button
 var _god_check: Button
@@ -844,6 +846,8 @@ var _mod_qty: SpinBox
 var _mod_amt_syncing := false
 var _mod_spawn_btn: Button
 var _mod_diag_panel_sync := false
+var _mod_right_scroll: ScrollContainer
+var _spawner_right_scroll: ScrollContainer
 
 # --- modded lights & control GUI
 const DIGITAL_DASH_DRAIN := 0.0007
@@ -952,7 +956,10 @@ var _ev_bat_icon_cache: Texture2D
 var _ev_motor_icon_cache: Texture2D
 var _solar_icon_cache: Texture2D
 var _ev_hum_stream: AudioStreamWAV
+var _silent_wav_stream: AudioStreamWAV
 var _daynight_cache: Node = null
+var _settings_hooked := false
+var _config_dirty := false
 
 # --- menu settings tab
 var _menu_rebind_btn: Button
@@ -1031,20 +1038,19 @@ func _ready() -> void:
 	_build_start_world_modal()
 	_build_nos_dial_modal()
 	_build_light_modal()
-	_apply_accent_theme()
-	_apply_ui_scale()
-	_layout_hud_widgets()
-	_refresh_header_text()
+	_sync_all_tabs_from_state()
 	_root.visible = false
 	get_viewport().size_changed.connect(_on_viewport_resized)
 	get_tree().node_added.connect(_on_tree_node_added)
-	if not OS.get_cmdline_args().has("--tldmm-self-test") and not OS.get_cmdline_user_args().has("--tldmm-self-test"):
+	if not _is_self_test():
+		_apply_persisted_runtime_prefs()
 		_apply_persisted_runtime_prefs.call_deferred()
+		_hook_settings_defined.call_deferred()
 	_load_world_biomes_registry()
 	_hook_saves_signals.call_deferred()
 	_hook_menu_start.call_deferred()
 	print("[TLD Mod Menu] v%s loaded. Toggle hotkey: %s." % [VERSION, _menu_hotkey_summary()])
-	if OS.get_cmdline_args().has("--tldmm-self-test") or OS.get_cmdline_user_args().has("--tldmm-self-test"):
+	if _is_self_test():
 		_run_self_test.call_deferred()
 
 
@@ -1457,6 +1463,26 @@ func _run_self_test() -> void:
 	assert(is_equal_approx(float((house_tbl["SpotB"] as Dictionary)["chance"]), 1.0))
 	_loot_mult = old_lm
 	mock_bset.free()
+
+	# Verify v1.1.5 new-update compatibility: Buildings meta "up" without "Loot" child & trailer no-clip exclusion
+	var mock_b_up := Node3D.new()
+	mock_b_up.name = "Building42"
+	assert(not _is_building_loot_ready(mock_b_up))
+	mock_b_up.set_meta(&"up", true)
+	assert(_is_building_loot_ready(mock_b_up))
+	mock_b_up.free()
+	var mock_trailer := RigidBody3D.new()
+	var mock_tr_scr := GDScript.new()
+	mock_tr_scr.source_code = "extends RigidBody3D\nvar vclass := \"trailer\"\n"
+	mock_tr_scr.reload()
+	mock_trailer.set_script(mock_tr_scr)
+	var mock_tr_cs := CollisionShape3D.new()
+	var mock_tr_box := BoxShape3D.new()
+	mock_tr_box.size = Vector3(0.20, 0.12, 1.40)
+	mock_tr_cs.shape = mock_tr_box
+	mock_trailer.add_child(mock_tr_cs)
+	assert(not _is_seat_collision_shape(mock_trailer, mock_tr_cs))
+	mock_trailer.free()
 
 	for tab_i in _tabs.get_tab_count():
 		_show_page(tab_i)
@@ -1917,6 +1943,132 @@ func _run_self_test() -> void:
 	_tick_battery_system(20.0)
 	assert(is_equal_approx(_get_battery_charge(ev_bn), after_day))
 	_daynight_cache = null
+	# Test v1.1.1: scrollable preview panels, EV combustion audio stream silencing/restore, Seat No-Clip & solid modded colliders
+	assert(_spawner_right_scroll != null and _spawner_right_scroll.vertical_scroll_mode == ScrollContainer.SCROLL_MODE_AUTO)
+	assert(_mod_right_scroll != null and _mod_right_scroll.vertical_scroll_mode == ScrollContainer.SCROLL_MODE_AUTO)
+	assert(sol_p.get_node(^"PanelCol").shape.size.y >= 0.07)
+	var sp_lgt_test := _create_mod_light_node("spot_light")
+	var sp_cols := sp_lgt_test.find_children("*", "CollisionShape3D", true, false)
+	assert(sp_cols.size() >= 3) # base + stem + head -> zero hollow gap
+	sp_lgt_test.free()
+	var cs_mock := Node3D.new()
+	cs_mock.name = "Sounds"
+	var idle_p := AudioStreamPlayer3D.new()
+	var dummy_wav := _get_ev_hum_stream()
+	idle_p.stream = dummy_wav
+	idle_p.max_db = 4.0
+	var own_shot := AudioStreamPlayer3D.new()
+	own_shot.stream = dummy_wav
+	own_shot.max_db = 4.0
+	var cs_s := GDScript.new()
+	cs_s.source_code = "extends Node3D\nvar _idle: AudioStreamPlayer3D = null\nvar _rev: AudioStreamPlayer3D = null\nvar _starter: AudioStreamPlayer3D = null\nvar _layer: AudioStreamPlayer3D = null\nvar _reverse: AudioStreamPlayer3D = null\nvar _roll: AudioStreamPlayer3D = null\nvar _slide: AudioStreamPlayer3D = null\nvar _skid: AudioStreamPlayer3D = null\nvar _wet: AudioStreamPlayer3D = null\nvar _spray: AudioStreamPlayer3D = null\nvar _brake: AudioStreamPlayer3D = null\nvar _horn: AudioStreamPlayer3D = null\nvar _sunroof_slide: AudioStreamPlayer3D = null\nvar _own := {\"idle\": \"res://dummy_car12_idle.ogg\"}\nvar _streams := {}\nvar _engine_on := true\nvar _rev_s := 0.5\nvar _was_cranking := true\n"
+	cs_s.reload()
+	cs_mock.set_script(cs_s)
+	cs_mock.add_child(idle_p)
+	cs_mock.add_child(own_shot)
+	cs_mock.set("_idle", idle_p)
+	ev_car.add_child(cs_mock)
+	_silence_combustion_sounds(ev_car)
+	assert(idle_p.stream == _get_silent_wav() and idle_p.max_db <= -79.0)
+	assert(bool(cs_mock.get("_engine_on")) == false and bool(cs_mock.get("_was_cranking")) == false)
+	assert(hum_p.stream != null and (hum_p.stream as AudioStreamWAV).loop_begin > 0 and (hum_p.stream as AudioStreamWAV).loop_end < (hum_p.stream as AudioStreamWAV).data.size() / 2)
+	_clear_ev_vehicle_state(ev_car)
+	assert(idle_p.stream == dummy_wav and is_equal_approx(idle_p.max_db, 4.0))
+	var gh_body := AnimatableBody3D.new()
+	gh_body.name = "Ghost"
+	var v_seat_col := CollisionShape3D.new()
+	v_seat_col.name = "BodyShapeSeat0"
+	v_seat_col.set_meta(&"tld", "Colliders/FrontSeat/Seat")
+	var v_seat_box := BoxShape3D.new()
+	v_seat_box.size = Vector3(0.5, 0.5, 0.5)
+	v_seat_col.shape = v_seat_box
+	var v_beam_col := CollisionShape3D.new()
+	v_beam_col.name = "BodyShape37"
+	var v_beam_box := BoxShape3D.new()
+	v_beam_box.size = Vector3(0.16, 0.09, 1.73)
+	v_beam_col.shape = v_beam_box
+	var v_steer_col := CollisionShape3D.new()
+	v_steer_col.name = "BodyShape30"
+	var v_steer_box := BoxShape3D.new()
+	v_steer_box.size = Vector3(0.20, 0.18, 0.29)
+	v_steer_col.shape = v_steer_box
+	v_steer_col.position = Vector3(-0.26, 0.18, -0.53)
+	var v_floor_col := CollisionShape3D.new()
+	v_floor_col.name = "BodyShapeFloor0"
+	v_floor_col.set_meta(&"tld", "Colliders/Floor")
+	var v_floor_box := BoxShape3D.new()
+	v_floor_box.size = Vector3(1.6, 0.1, 2.2)
+	v_floor_col.shape = v_floor_box
+	var g_seat_col := CollisionShape3D.new()
+	g_seat_col.shape = v_seat_box
+	var g_beam_col := CollisionShape3D.new()
+	g_beam_col.shape = v_beam_box
+	var g_steer_col := CollisionShape3D.new()
+	g_steer_col.shape = v_steer_box
+	g_steer_col.position = Vector3(-0.26, 0.18, -0.53)
+	var g_floor_col := CollisionShape3D.new()
+	g_floor_col.shape = v_floor_box
+	gh_body.add_child(v_seat_col.duplicate()) # ensure clean shapes in Ghost matching src order
+	gh_body.free()
+	var sc_car_s := GDScript.new()
+	sc_car_s.source_code = "extends RigidBody3D\nvar ghost: AnimatableBody3D = null\n"
+	sc_car_s.reload()
+	var sc_car := RigidBody3D.new()
+	sc_car.set_script(sc_car_s)
+	sc_car.add_to_group(&"vehicle")
+	var sc_sp := Node3D.new()
+	sc_sp.name = "SteeringPivot"
+	sc_sp.position = Vector3(-0.26, 0.26, -0.39)
+	sc_car.add_child(sc_sp)
+	var sc_gh := AnimatableBody3D.new()
+	sc_gh.add_child(g_seat_col)
+	sc_gh.add_child(g_beam_col)
+	sc_gh.add_child(g_steer_col)
+	sc_gh.add_child(g_floor_col)
+	sc_car.add_child(v_seat_col)
+	sc_car.add_child(v_beam_col)
+	sc_car.add_child(v_steer_col)
+	sc_car.add_child(v_floor_col)
+	sc_car.add_child(sc_gh)
+	sc_car.set("ghost", sc_gh)
+	ev_root.add_child(sc_car)
+	var old_nsc := _no_seat_collision
+	_no_seat_collision = true
+	_apply_seat_noclip()
+	assert(g_seat_col.disabled and g_beam_col.disabled and g_steer_col.disabled and not g_floor_col.disabled)
+	assert(v_floor_col.has_meta(&"tldmm_is_seat_shape") and not bool(v_floor_col.get_meta(&"tldmm_is_seat_shape")))
+	assert(sc_car.has_meta(&"tldmm_noclip_pairs"))
+	_no_seat_collision = false
+	_apply_seat_noclip()
+	assert(not g_seat_col.disabled and not g_beam_col.disabled and not g_steer_col.disabled and not g_floor_col.disabled)
+	_no_seat_collision = old_nsc
+	# Test v1.1.4: pocketed modded item preserves layer=0/mask=0, repairs [0,0] tld_slot_saved, clears range_off & detaches stale Attachable
+	var pock_b := _create_nos_bottle_node(5.0, 0.50)
+	pock_b.visible = false
+	pock_b.freeze = true
+	pock_b.collision_layer = 0
+	pock_b.collision_mask = 0
+	pock_b.set_meta(&"tld_slot_saved", [0, 0, RigidBody3D.FREEZE_MODE_STATIC])
+	pock_b.set_meta(&"range_off", Node.PROCESS_MODE_INHERIT)
+	pock_b.process_mode = Node.PROCESS_MODE_DISABLED
+	ev_root.add_child(pock_b)
+	_tick_mod_item_collision_sanity()
+	assert(pock_b.collision_layer == 0 and pock_b.collision_mask == 0)
+	var mock_hud_s := GDScript.new()
+	mock_hud_s.source_code = "extends Node\nvar slots := []\nvar selected := 1\n"
+	mock_hud_s.reload()
+	var mock_hud := Node.new()
+	mock_hud.set_script(mock_hud_s)
+	mock_hud.set("slots", [pock_b, null, null, null])
+	ev_root.add_child(mock_hud)
+	var pock_pl := Node3D.new()
+	pock_pl.global_position = Vector3(12.0, 4.0, -7.0)
+	ev_root.add_child(pock_pl)
+	_protect_hud_and_held(pock_pl, null, mock_hud)
+	assert(not pock_b.has_meta(&"range_off") and pock_b.process_mode != Node.PROCESS_MODE_DISABLED)
+	var fixed_slot := pock_b.get_meta(&"tld_slot_saved") as Array
+	assert(int(fixed_slot[0]) != 0 and int(fixed_slot[1]) != 0)
+	assert(pock_b.global_position.distance_to(pock_pl.global_position) < 2.5)
 	_fix_battery = was_fix
 	ev_root.free()
 
@@ -1936,6 +2088,17 @@ func _run_self_test() -> void:
 	assert(_panel.position.y + _panel.size.y * _panel.scale.y <= vp_r.size.y + 2.0)
 	_set_accent_color(old_acc, false)
 	_set_ui_scale(old_sc, false)
+	# Test v1.1.2: _sync_all_tabs_from_state updates all pills/sliders immediately without user clicking/closing
+	var prev_nsc2 := _no_seat_collision
+	var prev_spd2 := _game_speed
+	_no_seat_collision = true
+	_game_speed = 1.75
+	_sync_all_tabs_from_state()
+	assert(_seat_noclip_check.button_pressed and _seat_noclip_check.text == "ON")
+	assert(is_equal_approx(_speed_slider.value, 1.75))
+	_no_seat_collision = prev_nsc2
+	_game_speed = prev_spd2
+	_sync_all_tabs_from_state()
 	close()
 	print("[TLD Mod Menu] SELFTEST_PASS spawnables=%d previewed_3d=%d storage_hits=%d tested_cars=%d tested_biomes=%d" % [
 		_all.size(), previewed_3d, storage_hits, tested_cars, tested_biomes])
@@ -1997,6 +2160,7 @@ func _load_config() -> void:
 	_attach_mode = clampi(int(cfg.get_value("tools", "attach_mode", 1)), 0, 2)
 	_force_held_attach_rot = bool(cfg.get_value("tools", "attach_held_rot", true))
 	_god_mode_pref = bool(cfg.get_value("tools", "god_mode", false))
+	_no_seat_collision = bool(cfg.get_value("tools", "no_seat_collision", false))
 	_game_speed = clampf(float(cfg.get_value("tools", "game_speed", 1.0)), 0.1, 4.0)
 	_fix_battery = bool(cfg.get_value("tools", "fix_battery", true))
 
@@ -2013,7 +2177,24 @@ func _load_config() -> void:
 	_modded_items_enabled = bool(cfg.get_value("mods", "enabled", true))
 
 
+func _is_self_test() -> bool:
+	return OS.get_cmdline_args().has("--tldmm-self-test") or OS.get_cmdline_user_args().has("--tldmm-self-test")
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and not _is_self_test():
+		_save_config()
+
+
+func _exit_tree() -> void:
+	if _config_dirty and not _is_self_test():
+		_save_config()
+
+
 func _save_config() -> void:
+	if _is_self_test():
+		return
+	_config_dirty = false
 	DirAccess.make_dir_recursive_absolute("user://mods")
 	var cfg := ConfigFile.new()
 	cfg.set_value("manual", "enabled", _manual_shift)
@@ -2052,6 +2233,7 @@ func _save_config() -> void:
 	cfg.set_value("tools", "attach_mode", _attach_mode)
 	cfg.set_value("tools", "attach_held_rot", _force_held_attach_rot)
 	cfg.set_value("tools", "god_mode", _god_mode_pref)
+	cfg.set_value("tools", "no_seat_collision", _no_seat_collision)
 	cfg.set_value("tools", "game_speed", _game_speed)
 	cfg.set_value("tools", "fix_battery", _fix_battery)
 
@@ -2064,15 +2246,62 @@ func _save_config() -> void:
 
 
 func _apply_persisted_runtime_prefs() -> void:
-	if _god_mode_pref:
-		var st := _settings()
-		if st and st.has_method("set_value"):
+	if _is_self_test():
+		return
+	var st := _settings()
+	if st and st.has_method("set_value"):
+		if _god_mode_pref:
 			st.call("set_value", "dev/enabled", true)
 			st.call("set_value", "dev/god_mode", true)
+		if not is_equal_approx(_game_speed, 1.0):
+			st.call("set_value", "dev/time_scale", clampf(_game_speed, 0.1, 4.0))
 	if not is_equal_approx(_game_speed, 1.0):
 		Engine.time_scale = clampf(_game_speed, 0.1, 4.0)
+	_apply_seat_noclip()
 	if _attach_any:
 		_tick_universal_attach()
+	if _force_held_attach_rot:
+		_tick_attach_held_rotation()
+	_tick_digital_dashboards()
+	_tick_mod_lights()
+	_tick_solar_panel_visuals()
+	_refresh_tools_tab()
+
+
+func _hook_settings_defined() -> void:
+	if _settings_hooked or _is_self_test():
+		return
+	var st := _settings()
+	if st and st.has_signal(&"defined"):
+		_settings_hooked = true
+		st.connect(&"defined", _on_game_setting_defined)
+	_apply_persisted_runtime_prefs()
+
+
+func _on_game_setting_defined(key: String) -> void:
+	if _is_self_test():
+		return
+	if key in ["dev/enabled", "dev/god_mode", "dev/time_scale"]:
+		_apply_persisted_runtime_prefs.call_deferred()
+
+
+func _set_pill_state(pill: Button, pressed: bool) -> void:
+	if not is_instance_valid(pill):
+		return
+	pill.set_pressed_no_signal(pressed)
+	_style_pill(pill)
+
+
+func _sync_all_tabs_from_state() -> void:
+	_refresh_manual_tab()
+	_refresh_tools_tab()
+	_refresh_world_tab()
+	_refresh_modded_items_tab()
+	_refresh_settings_tab()
+	_apply_accent_theme()
+	_apply_ui_scale()
+	_layout_hud_widgets()
+	_refresh_header_text()
 
 
 # ------------------------------------------------------------------ game hooks
@@ -2329,15 +2558,16 @@ func open() -> void:
 			c.call("block_moving", self, true)
 	_refresh_spawnables()
 	_detect_target()
-	_refresh_manual_tab()
-	_refresh_tools_tab()
-	_refresh_settings_tab()
+	_sync_all_tabs_from_state()
 	_show_page(_tabs.current_tab)
+	_center_panel_scaled.call_deferred()
 
 
 func close() -> void:
 	if not _open:
 		return
+	if _config_dirty:
+		_save_config()
 	_rebind_target = ""
 	_open = false
 	_root.visible = false
@@ -2357,6 +2587,7 @@ func close() -> void:
 func _process(dt: float) -> void:
 	if not _menu_start_hooked:
 		_hook_menu_start()
+	_protect_inventory_and_held_items()
 	if _force_held_attach_rot:
 		_tick_attach_held_rotation()
 	_sync_attached_bodies(true)
@@ -2770,17 +3001,32 @@ func _build_spawn_page() -> Control:
 	_grid_scroll.resized.connect(func() -> void:
 		_grid.columns = maxi(1, int((_grid_scroll.size.x - 14.0) / (CELL.x + 6.0))))
 
+	var right_p := PanelContainer.new()
+	right_p.clip_contents = true
+	right_p.custom_minimum_size.x = 342
+	right_p.add_theme_stylebox_override("panel",
+		_flat(Color(0.055, 0.06, 0.072), Color(1, 1, 1, 0.09), 8, 1, 8))
+	page.add_child(right_p)
+
+	_spawner_right_scroll = ScrollContainer.new()
+	_spawner_right_scroll.clip_contents = true
+	_spawner_right_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_spawner_right_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_spawner_right_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_spawner_right_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	right_p.add_child(_spawner_right_scroll)
+
 	var right := VBoxContainer.new()
-	right.custom_minimum_size.x = PREVIEW_SIZE.x
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right.add_theme_constant_override("separation", 6)
-	page.add_child(right)
+	_spawner_right_scroll.add_child(right)
 
 	var frame := PanelContainer.new()
 	frame.add_theme_stylebox_override("panel",
 		_flat(Color(0.048, 0.052, 0.064), Color(1, 1, 1, 0.1), 8, 1, 2))
 	right.add_child(frame)
 	var stack := Control.new()
-	stack.custom_minimum_size = PREVIEW_SIZE
+	stack.custom_minimum_size = Vector2(PREVIEW_SIZE.x - 16.0, 195.0)
 	frame.add_child(stack)
 	_build_preview(stack)
 
@@ -3238,16 +3484,20 @@ func _on_preview_input(e: InputEvent) -> void:
 			_dragging = mb.pressed
 			if mb.pressed and mb.double_click:
 				_spin = not _spin
+			get_viewport().set_input_as_handled()
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_zoom = clampf(_zoom * 0.88, 0.25, 3.5)
 			_place_camera()
+			get_viewport().set_input_as_handled()
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_zoom = clampf(_zoom * 1.13, 0.25, 3.5)
 			_place_camera()
+			get_viewport().set_input_as_handled()
 	elif e is InputEventMouseMotion and _dragging:
 		var mm := e as InputEventMouseMotion
 		_pivot.rotate_y(mm.relative.x * 0.01)
 		_holder.rotation.x = clampf(_holder.rotation.x + mm.relative.y * 0.005, -1.25, 1.25)
+		get_viewport().set_input_as_handled()
 
 
 static func _matches_quick_group(s: Dictionary, tag: String) -> bool:
@@ -3323,7 +3573,7 @@ func _fill() -> void:
 			continue
 		if not _matches_quick_group(s, _quick_group):
 			continue
-		var text := ("%s %s" % [s.get("label", ""), s.get("category", "")]).to_lower()
+		var text := ("%s %s %s" % [s.get("label", ""), s.get("category", ""), s.get("words", "")]).to_lower()
 		var hit := true
 		for w in words:
 			hit = hit and text.contains(w)
@@ -4538,13 +4788,13 @@ func _build_manual_page() -> Control:
 
 func _refresh_manual_tab() -> void:
 	if _manual_check:
-		_manual_check.set_pressed_no_signal(_manual_shift)
+		_set_pill_state(_manual_check, _manual_shift)
 	if _no_autostart_check:
-		_no_autostart_check.set_pressed_no_signal(_no_auto_start)
+		_set_pill_state(_no_autostart_check, _no_auto_start)
 	if _hud_check:
-		_hud_check.set_pressed_no_signal(_show_shift_hud)
+		_set_pill_state(_hud_check, _show_shift_hud)
 	if _always_shifter_check:
-		_always_shifter_check.set_pressed_no_signal(_shifter_always_show)
+		_set_pill_state(_always_shifter_check, _shifter_always_show)
 	if _sens_slider:
 		_sens_slider.set_value_no_signal(_shifter_sens)
 	if _sens_val_lbl:
@@ -5333,17 +5583,26 @@ func _apply_manual_pre(v: Node, p: Node3D, dt: float) -> void:
 	var steer_x := 0.0
 	var handbrake := false
 	if allow_controls and p != null:
-		gas = clampf(
-			(Input.get_action_strength(&"move_forward") if InputMap.has_action(&"move_forward") else 0.0)
-			+ (Input.get_action_strength(orig_act[0]) if InputMap.has_action(orig_act[0]) else 0.0),
-			0.0, 1.0)
-		brk = clampf(
-			(Input.get_action_strength(&"move_back") if InputMap.has_action(&"move_back") else 0.0)
-			+ (Input.get_action_strength(orig_act[1]) if InputMap.has_action(orig_act[1]) else 0.0),
-			0.0, 1.0)
-		if InputMap.has_action(&"move_left") and InputMap.has_action(&"move_right"):
+		var use_drive := InputMap.has_action(&"vehicle_throttle") and InputMap.has_action(&"vehicle_brake")
+		if use_drive:
+			gas = clampf(Input.get_action_strength(orig_act[0]) if InputMap.has_action(orig_act[0]) else 0.0, 0.0, 1.0)
+			brk = clampf(Input.get_action_strength(orig_act[1]) if InputMap.has_action(orig_act[1]) else 0.0, 0.0, 1.0)
+		else:
+			gas = clampf(
+				(Input.get_action_strength(&"move_forward") if InputMap.has_action(&"move_forward") else 0.0)
+				+ (Input.get_action_strength(orig_act[0]) if InputMap.has_action(orig_act[0]) else 0.0),
+				0.0, 1.0)
+			brk = clampf(
+				(Input.get_action_strength(&"move_back") if InputMap.has_action(&"move_back") else 0.0)
+				+ (Input.get_action_strength(orig_act[1]) if InputMap.has_action(orig_act[1]) else 0.0),
+				0.0, 1.0)
+		if InputMap.has_action(&"vehicle_steer_left") and InputMap.has_action(&"vehicle_steer_right"):
+			steer_x = Input.get_axis(&"vehicle_steer_left", &"vehicle_steer_right")
+		elif InputMap.has_action(&"move_left") and InputMap.has_action(&"move_right"):
 			steer_x = Input.get_axis(&"move_left", &"move_right")
-		if InputMap.has_action(&"jump"):
+		if InputMap.has_action(&"vehicle_handbrake"):
+			handbrake = Input.is_action_pressed(&"vehicle_handbrake")
+		elif InputMap.has_action(&"jump"):
 			handbrake = Input.is_action_pressed(&"jump")
 
 	v.set_meta(&"tldmm_last_gas", gas)
@@ -5463,6 +5722,8 @@ func _on_physics_post(dt: float) -> void:
 	for veh in get_tree().get_nodes_in_group(&"vehicle"):
 		if is_instance_valid(veh) and _vehicle_has_ev_motor(veh):
 			_tick_ev_vehicle_post(veh, dt)
+	_apply_seat_noclip()
+	_protect_inventory_and_held_items()
 
 	var p := _find_player()
 	var v := _driven_vehicle_of(p)
@@ -5644,6 +5905,15 @@ func _build_tools_page() -> Control:
 		"Disable fall/crash damage, hunger, and thirst.",
 		_on_god_toggled)
 
+	_seat_noclip_check = _make_toggle_card(right,
+		"No-Clip Through Car Interior (Seats, Wheel & Beam)",
+		"Disable player collision on car seats, steering wheel/column, and center beam so crouching & moving inside cars is effortless (car floor/body & item collisions stay solid).",
+		func(on: bool) -> void:
+			_no_seat_collision = on
+			_save_config()
+			_apply_seat_noclip()
+			_toast("Interior No-Clip ON — crouch past seats, steering wheel & center beam!" if on else "Interior No-Clip OFF (vanilla collision)"))
+
 	var prow := HBoxContainer.new()
 	prow.add_theme_constant_override("separation", 8)
 	right.add_child(prow)
@@ -5694,7 +5964,11 @@ func _build_tools_page() -> Control:
 	_speed_slider.value_changed.connect(func(val: float) -> void:
 		_game_speed = val
 		_speed_val.text = "%.2f×" % val
-		Engine.time_scale = val)
+		Engine.time_scale = val
+		var st := _settings()
+		if st and st.has_method("set_value"):
+			st.call("set_value", "dev/time_scale", val)
+		_config_dirty = true)
 	_speed_slider.drag_ended.connect(func(_changed: bool) -> void:
 		_save_config())
 
@@ -5703,15 +5977,17 @@ func _build_tools_page() -> Control:
 
 func _refresh_tools_tab() -> void:
 	if _attach_check:
-		_attach_check.set_pressed_no_signal(_attach_any)
+		_set_pill_state(_attach_check, _attach_any)
 	if _attach_mode_opt:
 		_attach_mode_opt.select(_attach_mode)
 	if _held_rot_check:
-		_held_rot_check.set_pressed_no_signal(_force_held_attach_rot)
+		_set_pill_state(_held_rot_check, _force_held_attach_rot)
 	if _fix_bat_check:
-		_fix_bat_check.set_pressed_no_signal(_fix_battery)
+		_set_pill_state(_fix_bat_check, _fix_battery)
+	if _seat_noclip_check:
+		_set_pill_state(_seat_noclip_check, _no_seat_collision)
 	if _del_check:
-		_del_check.set_pressed_no_signal(_del_enabled)
+		_set_pill_state(_del_check, _del_enabled)
 	if _del_rebind_btn:
 		if _rebind_target == "delete":
 			_del_rebind_btn.text = "Press any key or mouse button... (Esc to cancel)"
@@ -5720,17 +5996,19 @@ func _refresh_tools_tab() -> void:
 			_del_rebind_btn.text = "Delete Aimed Key:  %s   (click to change)" % _format_bind(_del_bind_kind, _del_bind_code)
 			_del_rebind_btn.remove_theme_color_override("font_color")
 	var st := _settings()
-	if _god_check and st and st.has_method("get_value"):
-		var gm := bool(st.call("get_value", "dev/enabled", false)) and bool(st.call("get_value", "dev/god_mode", false))
-		_god_check.set_pressed_no_signal(gm)
+	if _god_check:
+		if _god_mode_pref and st and st.has_method("set_value"):
+			st.call("set_value", "dev/enabled", true)
+			st.call("set_value", "dev/god_mode", true)
+		_set_pill_state(_god_check, _god_mode_pref)
 	var t := _tools()
 	var p := _find_player()
 	if _noclip_btn:
 		var flying := t != null and p != null and t.has_method("is_noclip") and bool(t.call("is_noclip", p))
 		_noclip_btn.text = "Noclip / Fly: ON" if flying else "Noclip / Fly: OFF"
 	if _speed_slider:
-		_speed_slider.set_value_no_signal(Engine.time_scale)
-		_speed_val.text = "%.2f×" % Engine.time_scale
+		_speed_slider.set_value_no_signal(_game_speed)
+		_speed_val.text = "%.2f×" % _game_speed
 	_update_attach_status()
 
 
@@ -6102,7 +6380,7 @@ func _refresh_settings_tab() -> void:
 		_scale_val_lbl.text = "%d%%" % roundi(_ui_scale * 100.0)
 	_scale_syncing = false
 	if _menu_backup_check:
-		_menu_backup_check.set_pressed_no_signal(_menu_insert_backup)
+		_set_pill_state(_menu_backup_check, _menu_insert_backup)
 	if _menu_rebind_btn:
 		if _rebind_target == "menu":
 			_menu_rebind_btn.text = "Press any key or mouse button... (Esc to cancel)"
@@ -6723,7 +7001,7 @@ func _refresh_world_tab() -> void:
 				_world_biome_opt.select(idx)
 				break
 	if _start_popup_check:
-		_start_popup_check.set_pressed_no_signal(_show_start_popup)
+		_set_pill_state(_start_popup_check, _show_start_popup)
 	if _bldg_slider:
 		_bldg_slider.set_value_no_signal(_building_mult)
 	if _bldg_val_lbl:
@@ -7651,6 +7929,7 @@ func _on_tree_node_added(n: Node) -> void:
 	if n.name == &"Terrain" or n.is_in_group(&"alapok_terrain"):
 		var parent := n.get_parent()
 		if parent != null and "world_seed" in parent and not bool(parent.get("menu_mode")):
+			_apply_persisted_runtime_prefs.call_deferred()
 			var wseed := int(parent.get("world_seed"))
 			var target_bm := _world_biome_mode
 			if _is_loading_save():
@@ -8032,19 +8311,39 @@ func _tick_world_runtime(dt: float) -> void:
 					if roll >= keep_prob:
 						bd[j] = null
 
-		# Building finished filling Loot: inject world NOS loot (always) + bonus loot (>1.0x)
+		# Building finished filling loot (supports both new `up` + Things system and legacy `Loot` node)
+		var nos_done_map: Dictionary = bset.get_meta(&"tldmm_nos_done_j", {}) as Dictionary
+		var bonus_done_map: Dictionary = bset.get_meta(&"tldmm_bonus_done_j", {}) as Dictionary
 		for c in bset.get_children():
 			if is_instance_valid(c) and c is Node3D and str(c.name).begins_with("Building"):
-				var holder := c.get_node_or_null(^"Loot") as Node3D
-				if holder != null and not holder.has_meta(&"filling"):
-					if not holder.has_meta(&"tldmm_nos_loot_done"):
-						_maybe_spawn_nos_loot_in_building(bset, c as Node3D, holder)
-					if _loot_mult > 1.05 and not holder.has_meta(&"tldmm_bonus_loot"):
-						_spawn_bonus_loot_for_holder(bset, c as Node3D, holder)
+				var bnode := c as Node3D
+				if not _is_building_loot_ready(bnode):
+					continue
+				var bj := int(str(bnode.name).replace("Building", ""))
+				var holder := bnode.get_node_or_null(^"Loot") as Node3D
+				var nos_flag_host: Node = holder if holder != null else bnode
+				if not nos_done_map.has(bj) and not nos_flag_host.has_meta(&"tldmm_nos_loot_done"):
+					nos_done_map[bj] = true
+					bset.set_meta(&"tldmm_nos_done_j", nos_done_map)
+					_maybe_spawn_nos_loot_in_building(bset, bnode, holder)
+				if _loot_mult > 1.05 and not bonus_done_map.has(bj) and not nos_flag_host.has_meta(&"tldmm_bonus_loot"):
+					bonus_done_map[bj] = true
+					bset.set_meta(&"tldmm_bonus_done_j", bonus_done_map)
+					_spawn_bonus_loot_for_holder(bset, bnode, holder)
+
+
+static func _is_building_loot_ready(bnode: Node) -> bool:
+	if not is_instance_valid(bnode):
+		return false
+	var holder := bnode.get_node_or_null(^"Loot")
+	if holder != null:
+		return not holder.has_meta(&"filling")
+	return bool(bnode.get_meta(&"up", false))
 
 
 func _spawn_bonus_loot_for_holder(bset: Node, building: Node3D, holder: Node3D) -> void:
-	holder.set_meta(&"tldmm_bonus_loot", true)
+	var flag_host: Node = holder if holder != null else building
+	flag_host.set_meta(&"tldmm_bonus_loot", true)
 	var kind := str(building.get_meta(&"kind", ""))
 	if kind == "":
 		return
@@ -8056,12 +8355,14 @@ func _spawn_bonus_loot_for_holder(bset: Node, building: Node3D, holder: Node3D) 
 	var extra_f := _loot_mult - 1.0
 	if extra_f <= 0.02:
 		return
-	var maker_path := "res://addons/tld_items/tld_start_items.gd"
-	if not ResourceLoader.exists(maker_path):
+	var world := _active_game_world()
+	var can_new_item := world != null and world.has_method("new_item")
+	var can_legacy_put := holder != null and bset.has_method("_put")
+	if not can_new_item and not can_legacy_put:
 		return
-	var maker: GDScript = load(maker_path) as GDScript
-	if maker == null:
-		return
+	var maker: GDScript = null
+	if can_legacy_put and ResourceLoader.exists("res://addons/tld_items/tld_start_items.gd"):
+		maker = load("res://addons/tld_items/tld_start_items.gd") as GDScript
 	var keys := table.keys()
 	keys.sort()
 	var spawned := 0
@@ -8097,19 +8398,32 @@ func _spawn_bonus_loot_for_holder(bset: Node, building: Node3D, holder: Node3D) 
 			elif sp is Array and not (sp as Array).is_empty():
 				var arr := sp as Array
 				item_path = str(arr[abs(hash([j, p_idx, k_i])) % arr.size()])
-			if item_path != "" and bset.has_method("_put"):
+			if item_path == "" or not ResourceLoader.exists(item_path):
+				continue
+			var ang := float(p_idx) * 2.1 + float(k_i) * 1.3
+			var jitter := Vector3(cos(ang) * 0.24, 0.05, sin(ang) * 0.24)
+			if can_legacy_put and maker != null:
 				var before_cnt := holder.get_child_count()
 				bset.call("_put", building, holder, maker, sp_path, item_path, "b%d_%d" % [p_idx, k_i], rule)
 				if holder.get_child_count() > before_cnt:
 					var added := holder.get_child(holder.get_child_count() - 1)
 					if added is Node3D:
-						var ang := float(p_idx) * 2.1 + float(k_i) * 1.3
-						(added as Node3D).global_position += Vector3(cos(ang) * 0.24, 0.04, sin(ang) * 0.24)
+						(added as Node3D).global_position += jitter
 						if added.has_method("reset_physics_interpolation"):
 							added.call("reset_physics_interpolation")
 				spawned += 1
 				if spawned >= 60:
 					return
+			elif can_new_item:
+				var spawn_xf := Transform3D(spot_node.global_basis.orthonormalized(), spot_node.global_position + jitter)
+				var base_nm := item_path.get_file().get_basename()
+				var body: Variant = world.call("new_item", item_path, base_nm, spawn_xf)
+				if body is Node and is_instance_valid(body as Object):
+					if not rule.is_empty():
+						(body as Node).set_meta(&"liquid_rule", rule)
+					spawned += 1
+					if spawned >= 60:
+						return
 
 
 # ==================================================================
@@ -8410,6 +8724,264 @@ func _tick_battery_system(dt: float) -> void:
 	_tick_solar_panel_visuals()
 	_tick_digital_dashboards()
 	_tick_mod_lights()
+	_tick_mod_item_collision_sanity()
+
+
+func _tick_mod_item_collision_sanity() -> void:
+	var ls: Variant = load("res://addons/alapok_core/layers.gd")
+	var p_layer: int = (int(ls.get("PROPS")) | int(ls.get("INTERACT"))) if ls else (2 | 8)
+	var p_mask: int = (int(ls.get("WORLD")) | int(ls.get("PROPS")) | int(ls.get("CHARACTERS")) | int(ls.get("VEHICLES"))) if ls else (1 | 2 | 4 | 16)
+	var props_bit: int = int(ls.get("PROPS")) if ls else 2
+	for grp: StringName in [&"tldmm_nos_bottle", &"tldmm_digital_dash", &"tldmm_mod_light", &"tldmm_mod_safe", &"tldmm_solar_panel"]:
+		for n in get_tree().get_nodes_in_group(grp):
+			if not is_instance_valid(n) or not (n is RigidBody3D) or not (n as Node).is_inside_tree():
+				continue
+			var rb := n as RigidBody3D
+			if not rb.continuous_cd:
+				rb.continuous_cd = true
+			if rb.has_meta(&"tld_slot_saved") or rb.has_meta(&"tld_worn") or not rb.visible or rb.has_meta(&"carried_by") or rb.has_meta(&"attached_to") or rb.has_meta(&"parked_in") or rb.has_meta(&"grabbed_by"):
+				continue
+			var ll: Variant = rb.get_meta(&"loose_layers", [p_layer, p_mask])
+			var want_l := int((ll as Array)[0]) if (ll is Array and (ll as Array).size() >= 2 and int((ll as Array)[0]) != 0) else p_layer
+			var want_m := int((ll as Array)[1]) if (ll as Array and (ll as Array).size() >= 2 and int((ll as Array)[1]) != 0) else p_mask
+			if (rb.collision_layer & props_bit) == 0:
+				rb.collision_layer = want_l
+			if rb.collision_mask == 0 and not rb.freeze:
+				rb.collision_mask = want_m
+
+
+func _protect_inventory_and_held_items() -> void:
+	var p := _find_player()
+	if p == null or not is_instance_valid(p) or not p.is_inside_tree():
+		return
+	var it := p.get_node_or_null(^"Interactor")
+	var sc := get_tree().current_scene
+	var hud := sc.get_node_or_null(^"Hud") if sc else null
+	_protect_hud_and_held(p, it, hud)
+
+
+func _protect_hud_and_held(p: Node3D, it: Node, hud: Node) -> void:
+	var ls: Variant = load("res://addons/alapok_core/layers.gd")
+	var def_layer: int = (int(ls.get("PROPS")) | int(ls.get("INTERACT"))) if ls else (2 | 8)
+	var def_mask: int = (int(ls.get("WORLD")) | int(ls.get("PROPS")) | int(ls.get("CHARACTERS")) | int(ls.get("VEHICLES"))) if ls else (1 | 2 | 4 | 16)
+
+	var held_body: RigidBody3D = null
+	if it != null and is_instance_valid(it):
+		var hv: Variant = it.get("held")
+		if hv is RigidBody3D and is_instance_valid(hv as Object):
+			held_body = hv as RigidBody3D
+
+	if held_body != null and held_body.is_inside_tree():
+		if held_body.has_meta(&"range_off"):
+			var rm := int(held_body.get_meta(&"range_off"))
+			held_body.remove_meta(&"range_off")
+			held_body.process_mode = rm as Node.ProcessMode
+		elif held_body.process_mode == Node.PROCESS_MODE_DISABLED:
+			held_body.process_mode = Node.PROCESS_MODE_INHERIT
+		if not held_body.visible:
+			held_body.visible = true
+		var h_att := held_body.get_node_or_null(^"Attachable")
+		if h_att != null and bool(h_att.get("attached")) and h_att.has_method(&"detach"):
+			h_att.call(&"detach")
+		if not held_body.has_meta(&"loose_layers") and held_body.collision_layer != 0 and held_body.collision_mask != 0:
+			held_body.set_meta(&"loose_layers", [held_body.collision_layer, held_body.collision_mask])
+
+	if hud != null and is_instance_valid(hud) and "slots" in hud and hud.get("slots") is Array:
+		var slots_arr := hud.get("slots") as Array
+		for s_v: Variant in slots_arr:
+			if not (s_v is RigidBody3D) or not is_instance_valid(s_v as Object):
+				continue
+			var b := s_v as RigidBody3D
+			if not b.is_inside_tree():
+				continue
+			if b.has_meta(&"range_off"):
+				var rm2 := int(b.get_meta(&"range_off"))
+				b.remove_meta(&"range_off")
+				b.process_mode = rm2 as Node.ProcessMode
+			elif b.process_mode == Node.PROCESS_MODE_DISABLED:
+				b.process_mode = Node.PROCESS_MODE_INHERIT
+			if b == held_body:
+				continue
+			if not b.has_meta(&"keep_physics"):
+				b.set_meta(&"keep_physics", true)
+			var s_att := b.get_node_or_null(^"Attachable")
+			if s_att != null and bool(s_att.get("attached")) and s_att.has_method(&"detach"):
+				s_att.call(&"detach")
+			if not b.has_meta(&"loose_layers"):
+				if b.has_meta(&"tld_slot_saved"):
+					var ts_v: Variant = b.get_meta(&"tld_slot_saved")
+					if ts_v is Array and (ts_v as Array).size() >= 2 and int((ts_v as Array)[0]) != 0 and int((ts_v as Array)[1]) != 0:
+						b.set_meta(&"loose_layers", [int((ts_v as Array)[0]), int((ts_v as Array)[1])])
+				if not b.has_meta(&"loose_layers"):
+					b.set_meta(&"loose_layers", [def_layer, def_mask])
+			if b.has_meta(&"tld_slot_saved"):
+				# Repair corrupt [0, 0] layers saved during CarryMode.FIXED -> _put_away transitions
+				var saved_v: Variant = b.get_meta(&"tld_slot_saved")
+				if saved_v is Array and (saved_v as Array).size() >= 3:
+					var s_arr := saved_v as Array
+					var ll_v: Variant = b.get_meta(&"loose_layers", [def_layer, def_mask])
+					var fix_l := int((ll_v as Array)[0]) if (ll_v is Array and (ll_v as Array).size() >= 2 and int((ll_v as Array)[0]) != 0) else def_layer
+					var fix_m := int((ll_v as Array)[1]) if (ll_v is Array and (ll_v as Array).size() >= 2 and int((ll_v as Array)[1]) != 0) else def_mask
+					if int(s_arr[0]) == 0 or int(s_arr[1]) == 0:
+						b.set_meta(&"tld_slot_saved", [fix_l if int(s_arr[0]) == 0 else int(s_arr[0]), fix_m if int(s_arr[1]) == 0 else int(s_arr[1]), int(s_arr[2])])
+				# Keep pocketed items co-located with the player so physics range & terrain streaming never orphan them
+				if b.collision_layer != 0:
+					b.collision_layer = 0
+				if b.collision_mask != 0:
+					b.collision_mask = 0
+				if b.visible:
+					b.visible = false
+				if not b.freeze:
+					b.freeze = true
+				var p_keep := p.global_position + Vector3(0.0, 1.15, 0.0)
+				if b.global_position.distance_squared_to(p_keep) > 9.0:
+					b.global_position = p_keep
+					b.reset_physics_interpolation()
+
+
+static func _shape_local_aabb(sh: Shape3D) -> AABB:
+	if sh is BoxShape3D:
+		var sz := (sh as BoxShape3D).size
+		return AABB(-sz * 0.5, sz)
+	if sh is SphereShape3D:
+		var r := (sh as SphereShape3D).radius
+		return AABB(Vector3(-r, -r, -r), Vector3(r * 2.0, r * 2.0, r * 2.0))
+	if sh is CapsuleShape3D:
+		var cap := sh as CapsuleShape3D
+		var r := cap.radius
+		var h := cap.height
+		return AABB(Vector3(-r, -h * 0.5, -r), Vector3(r * 2.0, h, r * 2.0))
+	if sh.has_meta(&"tldmm_aabb_cache"):
+		return sh.get_meta(&"tldmm_aabb_cache") as AABB
+	var dm := sh.get_debug_mesh()
+	var bb := dm.get_aabb() if dm != null else AABB()
+	sh.set_meta(&"tldmm_aabb_cache", bb)
+	return bb
+
+
+func _is_seat_collision_shape(v: Node, cs: CollisionShape3D) -> bool:
+	if not is_instance_valid(cs) or cs.shape == null:
+		return false
+	if ("vclass" in v and str(v.get("vclass")) == "trailer") or v.get_node_or_null(^"Trailer") != null:
+		return false
+	if cs.has_meta(&"tldmm_is_seat_shape"):
+		return bool(cs.get_meta(&"tldmm_is_seat_shape"))
+	var nm := str(cs.name).to_lower()
+	if nm.begins_with("bodyshapeboot"):
+		cs.set_meta(&"tldmm_is_seat_shape", false)
+		return false
+	var tld_p := str(cs.get_meta(&"tld", "")).to_lower()
+	if not tld_p.contains("floor") and not tld_p.contains("roof") and not tld_p.contains("belt") and not tld_p.contains("talaj"):
+		if tld_p.contains("seat") or tld_p.contains("ules") or tld_p.contains("fejtamla") or nm.contains("seat") \
+				or tld_p.contains("tengely") or tld_p.contains("tunnel") or tld_p.contains("alagut") \
+				or tld_p.contains("steer") or tld_p.contains("kormany") or tld_p.contains("handbrake") or tld_p.contains("kezifek"):
+			cs.set_meta(&"tldmm_is_seat_shape", true)
+			return true
+
+	var sb := cs.transform * _shape_local_aabb(cs.shape)
+	var ctr := sb.get_center()
+
+	# Center metal beam / transmission tunnel along the cabin floor centerline (works on car01 BodyShape37 & car07+ unlabeled beams)
+	if absf(ctr.x) <= 0.22 and sb.size.x <= 0.36 and sb.size.y <= 0.28 and sb.size.z >= 0.70:
+		var beam_in_cabin := true
+		if "seats" in v and v.get("seats") is Array and not (v.get("seats") as Array).is_empty():
+			var min_z := 999.0
+			var max_z := -999.0
+			var max_y := -999.0
+			for sv: Variant in v.get("seats") as Array:
+				if sv is Node3D and is_instance_valid(sv as Object):
+					var spos := (sv as Node3D).position
+					min_z = minf(min_z, spos.z)
+					max_z = maxf(max_z, spos.z)
+					max_y = maxf(max_y, spos.y)
+			beam_in_cabin = (ctr.z >= min_z - 0.85 and ctr.z <= max_z + 0.65 and ctr.y <= max_y + 0.15)
+		else:
+			beam_in_cabin = (absf(ctr.z) <= 1.35 and absf(ctr.y) <= 0.45)
+		if beam_in_cabin:
+			cs.set_meta(&"tldmm_is_seat_shape", true)
+			return true
+
+	# Steering wheel & steering column shapes near SteeringPivot (car01 BodyShape30, SideCol (4), HelpText, instrument pod)
+	var sp := v.get_node_or_null(^"SteeringPivot") as Node3D
+	if sp != null and is_instance_valid(sp):
+		if sb.size.x <= 0.50 and sb.size.y <= 0.45 and sb.size.z <= 0.55:
+			var steer_box := AABB(sp.position + Vector3(-0.22, -0.26, -0.40), Vector3(0.44, 0.44, 0.50))
+			if steer_box.intersects(sb) or steer_box.has_point(ctr):
+				cs.set_meta(&"tldmm_is_seat_shape", true)
+				return true
+
+	if "seats" in v and v.get("seats") is Array:
+		if sb.size.x <= 1.25 and sb.size.y <= 1.15 and sb.size.z <= 1.25:
+			for sv: Variant in v.get("seats") as Array:
+				if not (sv is Node3D) or not is_instance_valid(sv as Object):
+					continue
+				var s := sv as Node3D
+				var b := s.basis.orthonormalized()
+				var c_off: Vector3 = s.get("cushion_offset") if "cushion_offset" in s else Vector3(0, -0.32, 0)
+				var c_sz: Vector3 = s.get("cushion_size") if "cushion_size" in s else Vector3(0.5, 0.75, 0.55)
+				var c_box := Transform3D(b, s.position + b * c_off) * AABB(-c_sz * 0.5, c_sz)
+				if c_box.grow(0.18).has_point(ctr):
+					cs.set_meta(&"tldmm_is_seat_shape", true)
+					return true
+				if "has_backrest" in s and bool(s.get("has_backrest")):
+					var br_sz := Vector3(c_sz.x, 0.65, 0.28)
+					var br_pos := s.position + b * (c_off + Vector3(0.0, c_sz.y * 0.45 + 0.25, c_sz.z * 0.42))
+					var br_box := Transform3D(b, br_pos) * AABB(-br_sz * 0.5, br_sz)
+					if br_box.grow(0.18).has_point(ctr):
+						cs.set_meta(&"tldmm_is_seat_shape", true)
+						return true
+	cs.set_meta(&"tldmm_is_seat_shape", false)
+	return false
+
+
+func _apply_seat_noclip() -> void:
+	var p := _find_player()
+	if p != null and is_instance_valid(p):
+		var want_prio := 60 if _no_seat_collision else 0
+		if p.process_physics_priority != want_prio:
+			p.process_physics_priority = want_prio
+	for v in get_tree().get_nodes_in_group(&"vehicle"):
+		if not is_instance_valid(v) or not ("ghost" in v):
+			continue
+		if not _no_seat_collision and not bool(v.get_meta(&"tldmm_noclip_was_on", false)):
+			continue
+		var gh_v: Variant = v.get("ghost")
+		if not (gh_v is CollisionObject3D) or not is_instance_valid(gh_v as Object):
+			continue
+		var gh := gh_v as Node
+		var sig := [v.get_child_count(), gh.get_child_count()]
+		var cached_sig: Variant = v.get_meta(&"tldmm_noclip_sig", [])
+		var pairs: Array = v.get_meta(&"tldmm_noclip_pairs", []) as Array
+		if not (cached_sig is Array) or (cached_sig as Array) != sig:
+			pairs = []
+			var src: Array[CollisionShape3D] = []
+			for c in v.get_children():
+				if c is CollisionShape3D:
+					src.append(c as CollisionShape3D)
+			var gc: Array[CollisionShape3D] = []
+			for c in gh.get_children():
+				if c is CollisionShape3D and not c.is_queued_for_deletion():
+					gc.append(c as CollisionShape3D)
+			var lim := mini(src.size(), gc.size())
+			for i in lim:
+				if _is_seat_collision_shape(v, src[i]):
+					pairs.append([src[i], gc[i]])
+			v.set_meta(&"tldmm_noclip_sig", sig)
+			v.set_meta(&"tldmm_noclip_pairs", pairs)
+		var still_valid := true
+		for pair_v: Variant in pairs:
+			var pair := pair_v as Array
+			var s_col := pair[0] as CollisionShape3D
+			var g_col := pair[1] as CollisionShape3D
+			if not is_instance_valid(s_col) or not is_instance_valid(g_col):
+				still_valid = false
+				continue
+			var want_dis := true if _no_seat_collision else s_col.disabled
+			if g_col.disabled != want_dis:
+				g_col.disabled = want_dis
+		if not still_valid:
+			v.remove_meta(&"tldmm_noclip_sig")
+		v.set_meta(&"tldmm_noclip_was_on", _no_seat_collision)
 
 
 func _scene_daylight_factor() -> float:
@@ -8456,6 +9028,7 @@ func _tick_solar_panel_visuals() -> void:
 
 func _tick_ev_vehicle_pre(v: Node, _dt: float) -> void:
 	v.set_meta(&"tldmm_ev_was_active", true)
+	_silence_combustion_sounds(v)
 	var has_pwr := _vehicle_has_electric_power(v)
 	var bn := v.get_node_or_null(^"Battery")
 	var has_bat := bn != null and bool(bn.get("mounted")) and (_get_battery_charge(bn) > 0.01)
@@ -8553,36 +9126,55 @@ func _tick_ev_vehicle_post(v: Node, _dt: float) -> void:
 	_tick_ev_vehicle_audio(v)
 
 
+func _get_vehicle_sounds_node(v: Node) -> Node:
+	if not is_instance_valid(v):
+		return null
+	var cs := v.get_node_or_null(^"Sounds")
+	if cs == null:
+		cs = v.get_node_or_null(^"CarSounds")
+	return cs
+
+
 func _clear_ev_vehicle_state(v: Node) -> void:
 	v.remove_meta(&"tldmm_ev_was_active")
 	v.remove_meta(&"tldmm_ev_was_ign")
 	v.remove_meta(&"tldmm_ev_tuned")
 	v.remove_meta(&"tldmm_ev_fuel_stash")
+	v.remove_meta(&"tldmm_ev_smooth_kmh")
+	v.remove_meta(&"tldmm_ev_smooth_vol")
+	v.remove_meta(&"tldmm_ev_smooth_pitch")
 	var hum := v.get_node_or_null(^"TLDMMEvHum") as AudioStreamPlayer3D
 	if hum != null:
 		hum.stop()
 		hum.queue_free()
-	var cs := v.get_node_or_null(^"CarSounds")
+	var cs := _get_vehicle_sounds_node(v)
 	if cs != null:
 		for ch_name: String in ["_idle", "_rev", "_starter", "_layer"]:
 			var ap: Variant = cs.get(ch_name)
 			if ap is AudioStreamPlayer3D and is_instance_valid(ap as Object):
-				(ap as AudioStreamPlayer3D).volume_db = 0.0
+				var pl := ap as AudioStreamPlayer3D
+				if pl.has_meta(&"tldmm_orig_audio"):
+					var oa := pl.get_meta(&"tldmm_orig_audio") as Array
+					pl.remove_meta(&"tldmm_orig_audio")
+					if oa.size() >= 2:
+						if oa[0] is AudioStream:
+							pl.stream = oa[0] as AudioStream
+						pl.max_db = float(oa[1])
+				else:
+					pl.max_db = 4.0
+				pl.volume_db = 0.0
+		if cs.has_method(&"engine_changed"):
+			cs.call(&"engine_changed")
 
 
-func _get_ev_hum_stream() -> AudioStreamWAV:
-	if _ev_hum_stream != null:
-		return _ev_hum_stream
-	var sr := 22050
-	var count := sr # exact 1.000 s integer cycles = zero seam click
+func _get_silent_wav() -> AudioStreamWAV:
+	if _silent_wav_stream != null:
+		return _silent_wav_stream
+	var sr := 8000
+	var count := 1600
 	var data := PackedByteArray()
 	data.resize(count * 2)
-	for i in count:
-		var t := float(i) / float(sr)
-		# Soft futuristic electric motor + subtle inverter whine (165Hz, 330Hz, 660Hz, 990Hz)
-		var w := 0.48 * sin(TAU * 165.0 * t) + 0.28 * sin(TAU * 330.0 * t) + 0.14 * sin(TAU * 660.0 * t) + 0.07 * sin(TAU * 990.0 * t)
-		var s := clampi(roundi(w * 11000.0), -32767, 32767)
-		data.encode_s16(i * 2, s)
+	data.fill(0)
 	var wav := AudioStreamWAV.new()
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
 	wav.mix_rate = sr
@@ -8591,14 +9183,15 @@ func _get_ev_hum_stream() -> AudioStreamWAV:
 	wav.loop_begin = 0
 	wav.loop_end = count
 	wav.data = data
-	_ev_hum_stream = wav
+	_silent_wav_stream = wav
 	return wav
 
 
-func _tick_ev_vehicle_audio(v: Node) -> void:
+func _silence_combustion_sounds(v: Node) -> void:
 	if not is_instance_valid(v):
 		return
-	var cs := v.get_node_or_null(^"CarSounds")
+	var silent := _get_silent_wav()
+	var cs := _get_vehicle_sounds_node(v)
 	if cs != null:
 		if "_engine_on" in cs:
 			cs.set("_engine_on", false)
@@ -8606,13 +9199,79 @@ func _tick_ev_vehicle_audio(v: Node) -> void:
 			cs.set("_rev_s", 0.0)
 		if "_was_cranking" in cs:
 			cs.set("_was_cranking", false)
+		var blocked_paths: PackedStringArray = []
+		for dkey: String in ["_own", "_streams"]:
+			var dv: Variant = cs.get(dkey) if dkey in cs else null
+			if dv is Dictionary:
+				for sk: String in ["idle", "rev", "start", "stop", "layer"]:
+					var sp_s := str((dv as Dictionary).get(sk, ""))
+					if sp_s != "":
+						blocked_paths.append(sp_s.to_lower())
+		var keep_players: Array[Object] = []
+		for kname: String in ["_reverse", "_roll", "_slide", "_skid", "_wet", "_spray", "_brake", "_horn", "_sunroof_slide"]:
+			var kp: Variant = cs.get(kname) if kname in cs else null
+			if kp is Object and is_instance_valid(kp as Object):
+				keep_players.append(kp as Object)
 		for ch_name: String in ["_idle", "_rev", "_starter", "_layer"]:
-			var ap: Variant = cs.get(ch_name)
+			var ap: Variant = cs.get(ch_name) if ch_name in cs else null
 			if ap is AudioStreamPlayer3D and is_instance_valid(ap as Object):
 				var pl := ap as AudioStreamPlayer3D
+				if pl.stream != silent:
+					if not pl.has_meta(&"tldmm_orig_audio"):
+						pl.set_meta(&"tldmm_orig_audio", [pl.stream, pl.max_db])
+					pl.stream = silent
+				if pl.max_db > -80.0:
+					pl.max_db = -80.0
+				pl.volume_db = -80.0
 				if pl.playing:
 					pl.stop()
-				pl.volume_db = -80.0
+		for ch in cs.get_children():
+			if ch is AudioStreamPlayer3D and not keep_players.has(ch):
+				var sp := ch as AudioStreamPlayer3D
+				if sp.stream != null and sp.stream != silent:
+					var spath := str(sp.stream.resource_path).to_lower()
+					var match_comb := spath in blocked_paths
+					if not match_comb:
+						match_comb = spath.contains("engine") or spath.contains("alap") or spath.contains("motorsound") or spath.contains("starter") or spath.contains("stop.ogg") or spath.contains("motor")
+					if match_comb:
+						sp.max_db = -80.0
+						sp.volume_db = -80.0
+						if sp.playing:
+							sp.stop()
+
+
+func _get_ev_hum_stream() -> AudioStreamWAV:
+	if _ev_hum_stream != null:
+		return _ev_hum_stream
+	var sr := 44100
+	var pad := 256 # wrapped guard frames before loop_begin & after loop_end eliminate resampler loop-seam static
+	var period_frames := sr * 4
+	var total_frames := pad + period_frames + pad
+	var data := PackedByteArray()
+	data.resize(total_frames * 2)
+	for i in total_frames:
+		var t := float(i - pad) / float(sr)
+		# Clean, warm EV motor hum (integer Hz cycles: 96, 192, 288, 384 Hz -> 0 loop seam glitch)
+		var w := 0.56 * sin(TAU * 96.0 * t) + 0.28 * sin(TAU * 192.0 * t) + 0.11 * sin(TAU * 288.0 * t) + 0.05 * sin(TAU * 384.0 * t)
+		var s := clampi(roundi(w * 9800.0), -32767, 32767)
+		data.encode_s16(i * 2, s)
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = sr
+	wav.stereo = false
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = pad
+	wav.loop_end = pad + period_frames
+	wav.data = data
+	_ev_hum_stream = wav
+	return wav
+
+
+func _tick_ev_vehicle_audio(v: Node) -> void:
+	if not is_instance_valid(v):
+		return
+	_silence_combustion_sounds(v)
+	var cs := _get_vehicle_sounds_node(v)
 
 	var hum := v.get_node_or_null(^"TLDMMEvHum") as AudioStreamPlayer3D
 	if hum == null:
@@ -8621,24 +9280,41 @@ func _tick_ev_vehicle_audio(v: Node) -> void:
 		hum.stream = _get_ev_hum_stream()
 		hum.unit_size = 7.0
 		hum.max_db = 2.0
+		hum.doppler_tracking = AudioStreamPlayer3D.DOPPLER_TRACKING_DISABLED
 		hum.bus = &"Effects" if AudioServer.get_bus_index(&"Effects") >= 0 else &"Master"
 		v.add_child(hum)
 
 	var eng_on := ("engine_on" in v) and bool(v.get("engine_on"))
-	var kmh := absf(float(v.call("speed_kmh"))) if v.has_method("speed_kmh") else ((v as RigidBody3D).linear_velocity.length() * 3.6 if v is RigidBody3D else 0.0)
-	# Strictly silent at >= 30 km/h; audible soft electric hum only under 30 km/h!
-	if not eng_on or kmh >= EV_SILENT_KMH:
+	var raw_kmh := absf(float(v.call("speed_kmh"))) if v.has_method("speed_kmh") else ((v as RigidBody3D).linear_velocity.length() * 3.6 if v is RigidBody3D else 0.0)
+	var prev_kmh := float(v.get_meta(&"tldmm_ev_smooth_kmh", raw_kmh))
+	var smooth_kmh := lerpf(prev_kmh, raw_kmh, 0.22) if absf(raw_kmh - prev_kmh) < 5.0 else raw_kmh
+	v.set_meta(&"tldmm_ev_smooth_kmh", smooth_kmh)
+
+	# Strictly silent at >= 30 km/h with hysteresis to prevent loop restart clicks at boundary
+	var stop_thresh := EV_SILENT_KMH + 0.35 if hum.playing else EV_SILENT_KMH - 0.35
+	if not eng_on or smooth_kmh >= stop_thresh:
+		v.set_meta(&"tldmm_ev_smooth_vol", -75.0)
 		if hum.playing:
 			hum.stop()
 		return
-	var spd_n := clampf(kmh / EV_SILENT_KMH, 0.0, 1.0)
-	var fade := 1.0 if kmh <= 22.0 else clampf((EV_SILENT_KMH - kmh) / 8.0, 0.0, 1.0)
-	var base_db := lerpf(-21.0, -9.0, clampf(kmh / 18.0, 0.0, 1.0)) + linear_to_db(maxf(fade, 0.001))
-	if cs != null and cs.has_method("_inside_db"):
-		base_db += float(cs.call("_inside_db")) * 0.55
-	hum.volume_db = clampf(base_db, -75.0, 0.0)
-	hum.pitch_scale = lerpf(0.68, 1.42, spd_n)
-	if not hum.playing and hum.volume_db > -65.0:
+
+	var spd_n := clampf(smooth_kmh / EV_SILENT_KMH, 0.0, 1.0)
+	var fade := 1.0 if smooth_kmh <= 22.0 else clampf((EV_SILENT_KMH - smooth_kmh) / 8.0, 0.0, 1.0)
+	var want_db := lerpf(-22.0, -10.5, clampf(smooth_kmh / 18.0, 0.0, 1.0)) + linear_to_db(maxf(fade, 0.001))
+	if cs != null and cs.has_method(&"_inside_db"):
+		want_db += float(cs.call(&"_inside_db")) * 0.55
+	want_db = clampf(want_db, -75.0, 0.0)
+	var want_pitch := lerpf(0.72, 1.44, spd_n)
+
+	var prev_vol := float(v.get_meta(&"tldmm_ev_smooth_vol", want_db if hum.playing else -55.0))
+	var prev_pitch := float(v.get_meta(&"tldmm_ev_smooth_pitch", want_pitch))
+	var cur_vol := move_toward(prev_vol, want_db, 1.8)
+	var cur_pitch := move_toward(prev_pitch, want_pitch, 0.03)
+	v.set_meta(&"tldmm_ev_smooth_vol", cur_vol)
+	v.set_meta(&"tldmm_ev_smooth_pitch", cur_pitch)
+	hum.volume_db = cur_vol
+	hum.pitch_scale = cur_pitch
+	if not hum.playing and cur_vol > -65.0:
 		hum.play()
 
 
@@ -9492,7 +10168,9 @@ func _tick_nos_physics_pre(v: Node, dt: float, in_manual: bool) -> void:
 		if v is RigidBody3D:
 			var rb := v as RigidBody3D
 			var fwd := -rb.global_basis.z
-			var gas_in := float(v.get_meta(&"tldmm_last_gas", 1.0)) if in_manual else Input.get_action_strength(&"move_forward")
+			var gas_in := float(v.get_meta(&"tldmm_last_gas", 1.0)) if in_manual else maxf(
+				Input.get_action_strength(&"vehicle_throttle") if InputMap.has_action(&"vehicle_throttle") else 0.0,
+				Input.get_action_strength(&"move_forward") if InputMap.has_action(&"move_forward") else 0.0)
 			if gas_in > 0.05 or rb.linear_velocity.dot(fwd) > 0.5:
 				rb.apply_central_force(fwd * rb.mass * 3.4 * boost_k)
 		_ensure_nos_flame_fx(v, true)
@@ -9505,7 +10183,8 @@ func _tick_nos_physics_pre(v: Node, dt: float, in_manual: bool) -> void:
 
 
 func _maybe_spawn_nos_loot_in_building(bset: Node, building: Node3D, holder: Node3D) -> void:
-	holder.set_meta(&"tldmm_nos_loot_done", true)
+	var flag_host: Node = holder if holder != null else building
+	flag_host.set_meta(&"tldmm_nos_loot_done", true)
 	if not _modded_items_enabled:
 		return
 	var j := int(str(building.name).replace("Building", ""))
@@ -9515,9 +10194,22 @@ func _maybe_spawn_nos_loot_in_building(bset: Node, building: Node3D, holder: Nod
 	if roll >= chance:
 		return
 	var spots: Array[Node3D] = []
-	for child in holder.get_children():
-		if child is Node3D:
-			spots.append(child as Node3D)
+	if holder != null:
+		for child in holder.get_children():
+			if child is Node3D:
+				spots.append(child as Node3D)
+	if spots.is_empty():
+		var kind := str(building.get_meta(&"kind", ""))
+		var orig_all: Variant = bset.get_meta(&"tldmm_orig_spawns", bset.get("_spawns"))
+		if kind != "" and orig_all is Dictionary and (orig_all as Dictionary).has(kind):
+			var tbl: Variant = (orig_all as Dictionary)[kind]
+			if tbl is Dictionary:
+				var s_keys := (tbl as Dictionary).keys()
+				s_keys.sort()
+				for sk: Variant in s_keys:
+					var spn := building.get_node_or_null(NodePath(str(sk))) as Node3D
+					if spn != null:
+						spots.append(spn)
 	var spawn_xf := building.global_transform
 	if not spots.is_empty():
 		var ref := spots[abs(hash([ws, j])) % spots.size()]
@@ -9525,49 +10217,41 @@ func _maybe_spawn_nos_loot_in_building(bset: Node, building: Node3D, holder: Nod
 	else:
 		spawn_xf = Transform3D(Basis(), building.global_position + Vector3(0.0, 0.9, 0.0))
 
-	# Alternate between NOS Bottle (~34%), Digital Dash (~16%), Modded Lights (~26%), and Safes (~24%)
+	# Parent to active world when Things system is active so distant building unload doesn't orphan modded items
+	var parent_target: Node = holder if holder != null else (_active_game_world() if _active_game_world() != null else get_tree().current_scene)
+	if parent_target == null:
+		parent_target = building
+
+	# Alternate between NOS Bottle (~34%), Digital Dash (~14%), Solar Panel (~14%), EV Battery (~10%), Lights (~8%), and Safes (~20%)
 	var pick_roll := float(abs(hash([ws, j, "nos_kind"])) % 100) / 100.0
 	var fill_frac := 0.25 + float(abs(hash([ws, j, "nos_amt"])) % 75) / 100.0
+	var created: RigidBody3D = null
 	if pick_roll < 0.34:
-		var nb := _create_nos_bottle_node(NOS_BOTTLE_CAP * fill_frac, 0.60)
-		nb.name = "NOS_World_%d_%d" % [j, abs(ws) % 997]
-		holder.add_child(nb)
-		nb.global_transform = spawn_xf
-		nb.reset_physics_interpolation()
+		created = _create_nos_bottle_node(NOS_BOTTLE_CAP * fill_frac, 0.60)
+		created.name = "NOS_World_%d_%d" % [j, abs(ws) % 997]
 	elif pick_roll < 0.48:
-		var dd := _create_digital_dash_node()
-		dd.name = "DigitalDash_World_%d_%d" % [j, abs(ws) % 997]
-		holder.add_child(dd)
-		dd.global_transform = spawn_xf
-		dd.reset_physics_interpolation()
+		created = _create_digital_dash_node()
+		created.name = "DigitalDash_World_%d_%d" % [j, abs(ws) % 997]
 	elif pick_roll < 0.62:
-		var spn := _create_solar_panel_node()
-		spn.name = "SolarPanel_World_%d_%d" % [j, abs(ws) % 997]
-		holder.add_child(spn)
-		spn.global_transform = spawn_xf
-		spn.reset_physics_interpolation()
+		created = _create_solar_panel_node()
+		created.name = "SolarPanel_World_%d_%d" % [j, abs(ws) % 997]
 	elif pick_roll < 0.72:
-		var eb := _create_ev_battery_node(0.65 + 0.35 * fill_frac)
-		eb.name = "EVBattery_World_%d_%d" % [j, abs(ws) % 997]
-		holder.add_child(eb)
-		eb.global_transform = spawn_xf
-		eb.reset_physics_interpolation()
+		created = _create_ev_battery_node(0.65 + 0.35 * fill_frac)
+		created.name = "EVBattery_World_%d_%d" % [j, abs(ws) % 997]
 	elif pick_roll < 0.80:
 		var lk_pool: Array[String] = ["spot_light", "bar_light", "circle_light", "light_bulb"]
 		var lk := lk_pool[abs(hash([ws, j, "light_pick"])) % lk_pool.size()]
-		var ml := _create_mod_light_node(lk)
-		ml.name = "ModLight_World_%d_%d" % [j, abs(ws) % 997]
-		holder.add_child(ml)
-		ml.global_transform = spawn_xf
-		ml.reset_physics_interpolation()
+		created = _create_mod_light_node(lk)
+		created.name = "ModLight_World_%d_%d" % [j, abs(ws) % 997]
 	else:
 		var sk_pool: Array[String] = ["safe_small", "safe_medium", "safe_large", "safe_huge"]
 		var sk := sk_pool[abs(hash([ws, j, "safe_pick"])) % sk_pool.size()]
-		var sf := _create_mod_safe_node(sk)
-		sf.name = "ModSafe_World_%d_%d" % [j, abs(ws) % 997]
-		holder.add_child(sf)
-		sf.global_transform = spawn_xf
-		sf.reset_physics_interpolation()
+		created = _create_mod_safe_node(sk)
+		created.name = "ModSafe_World_%d_%d" % [j, abs(ws) % 997]
+	if created != null:
+		parent_target.add_child(created)
+		created.global_transform = spawn_xf
+		created.reset_physics_interpolation()
 
 
 # ==================================================================
@@ -9685,19 +10369,29 @@ func _build_modded_items_page() -> Control:
 		m_cards_flow.add_child(mb)
 		_mod_cards[mk] = mb
 
-	# Right 3D Preview + Storage + Spawn panel
+	# Right 3D Preview + Storage + Spawn panel (scrollable so sliders & Spawn button never clip!)
 	var right_p := PanelContainer.new()
-	right_p.custom_minimum_size.x = 365
+	right_p.clip_contents = true
+	right_p.custom_minimum_size.x = 370
 	right_p.add_theme_stylebox_override("panel",
-		_flat(Color(0.06, 0.065, 0.078), Color(1, 1, 1, 0.09), 8, 1, 12))
+		_flat(Color(0.06, 0.065, 0.078), Color(1, 1, 1, 0.09), 8, 1, 10))
 	_mod_items_body.add_child(right_p)
 
+	_mod_right_scroll = ScrollContainer.new()
+	_mod_right_scroll.clip_contents = true
+	_mod_right_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mod_right_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_mod_right_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_mod_right_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	right_p.add_child(_mod_right_scroll)
+
 	var rcol := VBoxContainer.new()
+	rcol.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rcol.add_theme_constant_override("separation", 8)
-	right_p.add_child(rcol)
+	_mod_right_scroll.add_child(rcol)
 
 	var vp_box := PanelContainer.new()
-	vp_box.custom_minimum_size = Vector2(340, 225)
+	vp_box.custom_minimum_size = Vector2(335, 200)
 	vp_box.mouse_filter = Control.MOUSE_FILTER_STOP
 	vp_box.gui_input.connect(_on_mod_preview_input)
 	rcol.add_child(vp_box)
@@ -9807,7 +10501,7 @@ func _build_modded_items_page() -> Control:
 
 func _refresh_modded_items_tab() -> void:
 	if _mod_items_check:
-		_mod_items_check.set_pressed_no_signal(_modded_items_enabled)
+		_set_pill_state(_mod_items_check, _modded_items_enabled)
 	if _mod_status_lbl:
 		_mod_status_lbl.text = "ENABLED — Modded items are visible here, Nitrogen is available as a fluid, NOS boost & HUD are active, and modded items spawn inside buildings." \
 			if _modded_items_enabled else "DISABLED — Vanilla items only. Modded items, Nitrogen fluid, NOS boost, and modded building loot are all turned off."
@@ -9836,6 +10530,8 @@ func _set_modded_items_enabled(on: bool, persist: bool) -> void:
 
 func _select_mod_item(key: String) -> void:
 	_mod_sel_key = key
+	if is_instance_valid(_mod_right_scroll):
+		_mod_right_scroll.scroll_vertical = 0
 	if not is_instance_valid(_mod_holder):
 		return
 	for c in _mod_holder.get_children():
@@ -9971,16 +10667,20 @@ func _on_mod_preview_input(e: InputEvent) -> void:
 			_mod_dragging = mb.pressed
 			if mb.pressed and mb.double_click:
 				_mod_spin = not _mod_spin
+			get_viewport().set_input_as_handled()
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_mod_zoom = clampf(_mod_zoom * 0.88, 0.3, 3.0)
 			_mod_place_camera()
+			get_viewport().set_input_as_handled()
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_mod_zoom = clampf(_mod_zoom * 1.13, 0.3, 3.0)
 			_mod_place_camera()
+			get_viewport().set_input_as_handled()
 	elif e is InputEventMouseMotion and _mod_dragging:
 		var mm := e as InputEventMouseMotion
 		_mod_pivot.rotate_y(mm.relative.x * 0.01)
 		_mod_holder.rotation.x = clampf(_mod_holder.rotation.x + mm.relative.y * 0.005, -1.25, 1.25)
+		get_viewport().set_input_as_handled()
 
 
 func _spawn_selected_mod_item() -> void:
@@ -10086,8 +10786,9 @@ func _create_digital_dash_node() -> RigidBody3D:
 
 	var cs := CollisionShape3D.new()
 	var bsh := BoxShape3D.new()
-	bsh.size = Vector3(0.32, 0.13, 0.055)
+	bsh.size = Vector3(0.32, 0.13, 0.088)
 	cs.shape = bsh
+	cs.position = Vector3(0.0, 0.0, -0.010)
 	body.add_child(cs)
 
 	var m_case := StandardMaterial3D.new()
@@ -10821,6 +11522,10 @@ func _sync_attached_bodies(interpolated: bool) -> void:
 			continue
 		var body := body_v as RigidBody3D
 		var is_att := bool(att.get("attached"))
+		if is_att and (body.has_meta(&"carried_by") or body.has_meta(&"tld_slot_saved") or not body.visible):
+			if att.has_method(&"detach"):
+				att.call(&"detach")
+			continue
 		if not is_att:
 			if body.has_meta(&"tldmm_saved_interp"):
 				var prev_mode := int(body.get_meta(&"tldmm_saved_interp"))
@@ -10828,6 +11533,11 @@ func _sync_attached_bodies(interpolated: bool) -> void:
 				if not body.has_meta(&"carried_by"):
 					body.physics_interpolation_mode = prev_mode as Node.PhysicsInterpolationMode
 					body.reset_physics_interpolation()
+					if body.has_meta(&"loose_layers"):
+						var ll: Variant = body.get_meta(&"loose_layers")
+						if ll is Array and (ll as Array).size() >= 2:
+							body.collision_layer = int((ll as Array)[0])
+							body.collision_mask = int((ll as Array)[1])
 			continue
 		if not bool(att.get("rigid")):
 			continue
@@ -10964,17 +11674,25 @@ func _create_mod_light_node(kind: String = "spot_light") -> RigidBody3D:
 	m_emit.metallic = 0.05
 
 	if kind == "spot_light":
-		# Colliders covering stand base + housing
+		# Colliders covering stand base + stem + housing (no hollow gaps!)
 		var cs_base := CollisionShape3D.new()
 		var b_base := BoxShape3D.new()
-		b_base.size = Vector3(0.17, 0.03, 0.17)
+		b_base.size = Vector3(0.175, 0.048, 0.175)
 		cs_base.shape = b_base
-		cs_base.position = Vector3(0.0, -0.15, 0.0)
+		cs_base.position = Vector3(0.0, -0.141, 0.0)
 		body.add_child(cs_base)
+
+		var cs_stem := CollisionShape3D.new()
+		var b_stem := CylinderShape3D.new()
+		b_stem.radius = 0.032
+		b_stem.height = 0.11
+		cs_stem.shape = b_stem
+		cs_stem.position = Vector3(0.0, -0.085, 0.0)
+		body.add_child(cs_stem)
 
 		var cs_head := CollisionShape3D.new()
 		var b_head := BoxShape3D.new()
-		b_head.size = Vector3(0.17, 0.18, 0.15)
+		b_head.size = Vector3(0.175, 0.18, 0.155)
 		cs_head.shape = b_head
 		cs_head.position = Vector3(0.0, 0.02, 0.0)
 		body.add_child(cs_head)
@@ -11065,7 +11783,7 @@ func _create_mod_light_node(kind: String = "spot_light") -> RigidBody3D:
 	elif kind == "bar_light":
 		var cs := CollisionShape3D.new()
 		var bs := BoxShape3D.new()
-		bs.size = Vector3(0.74, 0.065, 0.085)
+		bs.size = Vector3(0.74, 0.084, 0.096)
 		cs.shape = bs
 		body.add_child(cs)
 
@@ -11120,7 +11838,7 @@ func _create_mod_light_node(kind: String = "spot_light") -> RigidBody3D:
 		# Half car-headlight size (~0.084m diameter = 0.042m radius)
 		var cs := CollisionShape3D.new()
 		var bs := BoxShape3D.new()
-		bs.size = Vector3(0.092, 0.102, 0.060)
+		bs.size = Vector3(0.098, 0.108, 0.084)
 		cs.shape = bs
 		body.add_child(cs)
 
@@ -11181,8 +11899,8 @@ func _create_mod_light_node(kind: String = "spot_light") -> RigidBody3D:
 		# Classic E27 light bulb
 		var cs := CollisionShape3D.new()
 		var cys := CylinderShape3D.new()
-		cys.radius = 0.044
-		cys.height = 0.132
+		cys.radius = 0.052
+		cys.height = 0.142
 		cs.shape = cys
 		cs.position = Vector3(0.0, -0.005, 0.0)
 		body.add_child(cs)
@@ -12243,7 +12961,7 @@ func _freeze_garage_preview_node(root: Node) -> void:
 		if n is AudioStreamPlayer3D:
 			(n as AudioStreamPlayer3D).stop()
 			(n as AudioStreamPlayer3D).volume_db = -80.0
-		for grp: StringName in [&"vehicle", &"tld_cars", &"saveable", &"origin_shift", &"vehicle_part", &"tld_attachable", &"tldmm_nos_bottle", &"tldmm_digital_dash", &"tldmm_mod_light", &"tldmm_mod_safe"]:
+		for grp: StringName in [&"vehicle", &"tld_cars", &"saveable", &"origin_shift", &"vehicle_part", &"tld_attachable", &"tldmm_nos_bottle", &"tldmm_digital_dash", &"tldmm_mod_light", &"tldmm_mod_safe", &"tldmm_solar_panel"]:
 			if n.is_in_group(grp):
 				n.remove_from_group(grp)
 
@@ -12346,16 +13064,20 @@ func _on_garage_preview_input(e: InputEvent) -> void:
 			_garage_dragging = mb.pressed
 			if mb.pressed and mb.double_click:
 				_garage_spin = not _garage_spin
+			get_viewport().set_input_as_handled()
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			_garage_zoom = clampf(_garage_zoom * 0.88, 0.35, 2.8)
 			_garage_place_camera()
+			get_viewport().set_input_as_handled()
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			_garage_zoom = clampf(_garage_zoom * 1.13, 0.35, 2.8)
 			_garage_place_camera()
+			get_viewport().set_input_as_handled()
 	elif e is InputEventMouseMotion and _garage_dragging:
 		var mm := e as InputEventMouseMotion
 		_garage_pivot.rotate_y(mm.relative.x * 0.01)
 		_garage_holder.rotation.x = clampf(_garage_holder.rotation.x + mm.relative.y * 0.005, -0.85, 0.85)
+		get_viewport().set_input_as_handled()
 
 
 func _is_see_through_mat(m: Material) -> bool:
@@ -13202,8 +13924,8 @@ func _create_mod_safe_node(kind: String = "safe_medium") -> RigidBody3D:
 	var W := sz.x
 	var H := sz.y
 	var D := sz.z
-	# Use thick armored wall dimensions (>= 3.6-4.4 cm) for both visuals & physics so carried/dropped items never tunnel through walls/back
-	var w_eff := clampf(wt + 0.014, 0.036, 0.048)
+	# Use thick armored wall dimensions (>= 4.6-5.6 cm) for both visuals & physics so carried/dropped items never tunnel through walls/back or car floors
+	var w_eff := clampf(wt + 0.020, 0.046, 0.056)
 	var inner_w := maxf(W - 2.0 * w_eff, 0.10)
 	var inner_h := maxf(H - 2.0 * w_eff, 0.10)
 	var inner_d := maxf(D - 2.0 * w_eff, 0.10)
@@ -13638,6 +14360,12 @@ func _create_ev_battery_node(charge: float = 1.0) -> RigidBody3D:
 		"picker": 0,
 	}
 	part.call("setup", d)
+	# Pre-attach rough CollisionShape3D before _ready() so spawner computes exact placement offset above cars/ground
+	var pre_cs := CollisionShape3D.new()
+	var pre_bs := BoxShape3D.new()
+	pre_bs.size = Vector3(0.35, 0.21, 0.18)
+	pre_cs.shape = pre_bs
+	part.add_child(pre_cs)
 	part.set_meta(&"tldmm_ev_battery", true)
 	part.set_meta(&"tldmm_bat_capacity", 2.0)
 	part.set_meta(&"tld_made", ["mod://ev_battery", "ev_battery"])
@@ -13666,6 +14394,12 @@ func _create_ev_motor_node() -> RigidBody3D:
 		"picker": 0,
 	}
 	part.call("setup", d)
+	# Pre-attach rough CollisionShape3D before _ready() so spawner computes exact placement offset above cars/ground
+	var pre_cs := CollisionShape3D.new()
+	var pre_bs := BoxShape3D.new()
+	pre_bs.size = Vector3(0.36, 0.38, 0.48)
+	pre_cs.shape = pre_bs
+	part.add_child(pre_cs)
 	part.set_meta(&"tldmm_ev_motor", true)
 	part.set_meta(&"tld_made", ["mod://ev_motor", "ev_motor"])
 	part.set_meta(&"display_name", "Electric Motor")
@@ -13691,8 +14425,9 @@ func _create_solar_panel_node() -> RigidBody3D:
 	var cs := CollisionShape3D.new()
 	cs.name = "PanelCol"
 	var bs := BoxShape3D.new()
-	bs.size = Vector3(0.76, 0.036, 0.52)
+	bs.size = Vector3(0.76, 0.072, 0.52)
 	cs.shape = bs
+	cs.position = Vector3(0.0, 0.014, 0.0)
 	body.add_child(cs)
 
 	var m_frame := StandardMaterial3D.new()
